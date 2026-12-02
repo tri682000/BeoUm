@@ -10,9 +10,12 @@ Thumbs.db
 # Secrets — never commit these
 *.pem
 *.key
+*.pfx
+*.p12
 id_ed25519
 id_rsa*
 .ssh/
+known_hosts
 *.ppk
 
 .env

@@ -141,13 +141,17 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
 
 - **A key in `administrators_authorized_keys` is full admin.** Anyone (or any AI) with the matching private key can run anything as Administrator on this PC. Only add a key you trust, and only for an AI you trust.
 - **Prefer a standard account if you can.** If Muse only needs to run commands as a normal user, add the key to that user's `authorized_keys` only (not the administrators file) and skip the admin file entirely. The install script adds the key to both files; for a standard account, add it to the user file only.
-- **Scope the firewall rule to Tailscale.** The default "OpenSSH SSH Server (sshd)" rule allows port 22 on any network, including LAN and public Wi-Fi. Restrict it to the Tailscale range so SSH is only reachable over the tailnet:
+- **Scope the firewall rules to Tailscale.** Windows creates its own rule (`OpenSSH-Server-In-TCP`) as well as the `OpenSSH SSH Server (sshd)` rule, and both allow port 22 on any network by default, including LAN and public Wi-Fi. Scope every port 22 rule to the Tailscale range so SSH is only reachable over the tailnet:
 
   ```powershell
   Set-NetFirewallRule -DisplayName "OpenSSH SSH Server (sshd)" -RemoteAddress 100.64.0.0/10
+  Set-NetFirewallRule -DisplayName "OpenSSH-Server-In-TCP" -RemoteAddress 100.64.0.0/10
   ```
+
+  If the second rule does not exist on your PC, that command will say so — that is fine. Scoping only one of them leaves the other open. The test script warns you if any port 22 rule is still open to everywhere.
 - **Limit Muse in Tailscale.** In the Tailscale admin console you can add an ACL that lets Muse's node reach only this PC on port 22, and nothing else on your tailnet.
-- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in.
+- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Then verify it took effect with `sshd -T | findstr passwordauthentication` (it should print `passwordauthentication no`).
+- **Turn on secret scanning.** On GitHub, enable secret scanning with push protection for this repo (Settings → Code security → Secret scanning). It is free for public repos and blocks accidental pushes of keys and tokens. The `.gitignore` already excludes common key files; consider adding gitleaks as a pre-commit hook for a second layer.
 
 ## Revoke / uninstall
 
@@ -158,8 +162,9 @@ To remove Muse's access completely:
 # 2. Stop and disable the SSH service:
 Stop-Service sshd
 Set-Service sshd -StartupType Disabled
-# 3. Remove the firewall rule:
+# 3. Remove the firewall rules:
 Remove-NetFirewallRule -DisplayName "OpenSSH SSH Server (sshd)"
+Remove-NetFirewallRule -DisplayName "OpenSSH-Server-In-TCP"
 # 4. Optional: uninstall Tailscale, or remove Muse's node from your tailnet in the Tailscale admin console.
 ```
 
