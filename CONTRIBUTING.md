@@ -12,7 +12,7 @@ Thanks for helping improve this setup. Keep it practical: every change should ma
 - **Maintainers: keep secrets out of the repo.** Turn on secret scanning with push protection for this repo (Settings → Code security → Secret scanning). It is free for public repos and blocks accidental pushes of keys and tokens. Consider adding gitleaks as a pre-commit hook for a second layer.
 - **Don't paste real output into issues.** Don't paste real output from `tailscale ip`, `whoami` or `ipconfig` into issues or pull requests — it contains real IPs and usernames. Use placeholders.
 - **Report security problems privately.** Do not open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md) for how to report it.
-- **Keep it focused.** This repo is only about connecting Muse to a PC. Other projects (e.g. Civil 3D MCP) live in their own repos.
+- **Keep it focused.** This repo is only about connecting Muse to a PC. Other projects live in their own repos.
 
 ## How to contribute
 

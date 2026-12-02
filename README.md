@@ -29,8 +29,9 @@ cd BeoUm
 (A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there.) Then:
 
 ```powershell
-# Unblock the downloaded scripts (Windows blocks scripts from the internet):
-Get-ChildItem -Recurse | Unblock-File
+# Unblock the downloaded scripts (Windows blocks scripts from the internet).
+# Only needed for a ZIP download - files from git clone are not marked:
+Get-ChildItem -Recurse -File | Unblock-File
 # 1. Install Tailscale, sign in, note the PC's Tailscale IP (100.x.x.x).
 # 2. Install OpenSSH Server and add your AI's public key:
 powershell -ExecutionPolicy Bypass -File .\scripts\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... your-key-comment"
@@ -52,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\Test-MuseSshAccess.ps1
 
 ## Reconnecting
 
-Tailscale and the SSH service start automatically when the PC boots. So after the PC is off, just turn it on and connect it to the internet — Muse can then connect the same way as before. No setup to redo.
+Tailscale (if "Run unattended" is on) and the SSH service start automatically when the PC boots. So after the PC is off, just turn it on and connect it to the internet — Muse can then connect the same way as before. No setup to redo, as long as the three points in the guide hold.
 
 Muse cannot wake a PC that is off. The PC must be on for Muse to connect.
 

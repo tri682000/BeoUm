@@ -79,7 +79,15 @@ if (-not $profileItem -and $UserName -match '@') {
     $shortName = ($UserName -split '@')[0]
     $profileItem = Get-Item "C:\Users\$shortName" -ErrorAction SilentlyContinue
 }
-$profilePath = if ($profileItem) { $profileItem.FullName } else { $env:USERPROFILE }
+if ($profileItem) {
+    $profilePath = $profileItem.FullName
+} elseif ($PSBoundParameters.ContainsKey('UserName')) {
+    # A named -UserName that does not resolve must stop here. Falling
+    # back to the current user's profile would test the wrong account.
+    throw "Profile for '$UserName' not found under C:\Users. Check the username and re-run."
+} else {
+    $profilePath = $env:USERPROFILE
+}
 $userAuthKeys  = Join-Path $profilePath '.ssh\authorized_keys'
 $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
 
@@ -88,9 +96,15 @@ $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
 # can never pick the user file. Check whether -UserName is in the local
 # Administrators group (SID S-1-5-32-544) instead. Compare SIDs for
 # local accounts; fall back to name matching for domain accounts.
+# Get-LocalGroupMember fails on PCs where the group contains Entra
+# (AzureAD) or orphaned members, so fall back to ADSI, which lists
+# the members without resolving each one. If the group cannot be
+# listed at all, the key is accepted in either file (see below) rather
+# than failing an admin whose lookup failed.
 $targetSid = (Get-LocalUser $UserName -ErrorAction SilentlyContinue).SID.Value
 $adminMembers = Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue
 $isAdmin = $false
+$adminLookupFailed = $false
 if ($adminMembers) {
     if ($targetSid) {
         $isAdmin = ($adminMembers.SID.Value -contains $targetSid)
@@ -99,6 +113,19 @@ if ($adminMembers) {
         # by the short name (before @ in a UPN, or after \ in DOMAIN\user).
         $shortName = ($UserName -split '@')[0] -replace '^.*\\', ''
         $isAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$shortName" }).Count -gt 0
+    }
+} else {
+    try {
+        $adminGroup = [ADSI]'WinNT://./Administrators,group'
+        $adminNames = @($adminGroup.Members() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
+    } catch {
+        $adminNames = @()
+    }
+    if ($adminNames.Count -gt 0) {
+        $shortName = ($UserName -split '@')[0] -replace '^.*\\', ''
+        $isAdmin = ($adminNames -contains $UserName) -or ($adminNames -contains $shortName)
+    } else {
+        $adminLookupFailed = $true
     }
 }
 $keyFile = if ($isAdmin) { $adminAuthKeys } else { $userAuthKeys }
@@ -111,8 +138,19 @@ function Test-KeyPresent {
     (Test-Path $Path) -and ((Get-Content $Path -Raw) -match '(?m)^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+')
 }
 
+if ($adminLookupFailed) {
+    Write-Host "Note: could not list the Administrators group, so the key is accepted in either key file." -ForegroundColor Yellow
+    if (Test-KeyPresent $userAuthKeys) { $keyFile = $userAuthKeys }
+    elseif (Test-KeyPresent $adminAuthKeys) { $keyFile = $adminAuthKeys }
+    else { $keyFile = $userAuthKeys }
+}
+
 Test-Step -Name "Public key is in $keyFile" -Check {
-    Test-KeyPresent $keyFile
+    if ($adminLookupFailed) {
+        (Test-KeyPresent $userAuthKeys) -or (Test-KeyPresent $adminAuthKeys)
+    } else {
+        Test-KeyPresent $keyFile
+    }
 } -Fix "Run the install script with your AI's public key."
 
 Test-Step -Name "Key file permissions are locked down ($keyFile)" -Check {
@@ -145,12 +183,16 @@ Test-Step -Name "SSH is listening on port 22" -Check {
     $null -ne (Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue)
 } -Fix "Check sshd is running and the firewall rule allows port 22."
 
-Test-Step -Name "Firewall rule 'OpenSSH-Server-In-TCP' is enabled" -Check {
-    # Look the rule up by name, not display name: display names are
-    # localized on non-English Windows and the lookup fails there.
-    $rule = Get-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -ErrorAction SilentlyContinue
-    $rule -and ($rule.Enabled -eq 'True')
-} -Fix "Re-run the install script, or enable the rule in Windows Defender Firewall."
+Test-Step -Name "Firewall allows inbound SSH (port 22)" -Check {
+    # Find the rule by port, not by name: the built-in rule may have
+    # been removed or renamed while a custom rule on port 22 works.
+    # Display names are localized on non-English Windows, so do not
+    # rely on them either.
+    $rules = @(Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Enabled -eq 'True') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
+    })
+    $rules.Count -gt 0
+} -Fix "Re-run the install script, or enable the SSH rule in Windows Defender Firewall."
 
 # A warning flags a hardening gap without failing the run. An unscoped
 # port 22 rule does not break the connection, but it leaves SSH reachable
@@ -188,19 +230,27 @@ if ($sshdT -and ($sshdT -match '(?i)^passwordauthentication\s+yes')) {
     Write-Host "       Set 'PasswordAuthentication no' in C:\ProgramData\ssh\sshd_config (above the Match block), run 'sshd -t', then restart sshd. See the guide's Security section." -ForegroundColor Yellow
 }
 
-$tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
+# Tailscale is not on PATH in this session if it was installed after
+# PowerShell was opened, so fall back to the default install location.
+$tailscaleExe = $null
+$tailscaleCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+if ($tailscaleCmd) { $tailscaleExe = $tailscaleCmd.Source }
+if (-not $tailscaleExe) {
+    $candidate = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+    if (Test-Path $candidate) { $tailscaleExe = $candidate }
+}
 Test-Step -Name "Tailscale is installed" -Check {
-    $null -ne $tailscale
+    $null -ne $tailscaleExe
 } -Fix "Install it from https://tailscale.com/download/windows and sign in."
 
-if ($tailscale) {
-    $ip = (& tailscale ip --ipv4 2>$null | Select-Object -First 1)
+if ($tailscaleExe) {
+    $ip = (& $tailscaleExe ip --ipv4 2>$null | Select-Object -First 1)
     if ($ip) { $ip = $ip.Trim() }
     Test-Step -Name "Tailscale is connected (has an IP)" -Check {
         -not [string]::IsNullOrWhiteSpace($ip)
     } -Fix "Open the Tailscale app and make sure it says Connected."
     Test-Step -Name "Tailscale status is healthy" -Check {
-        $status = (& tailscale status 2>$null) -join "`n"
+        $status = (& $tailscaleExe status 2>$null) -join "`n"
         $status -and ($status -notmatch 'Logged out|Needs login|stopped')
     } -Fix "Run 'tailscale up' or sign in again in the Tailscale app."
     if ($ip) {

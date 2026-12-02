@@ -35,6 +35,12 @@
     not need it: the script already writes only the file that
     applies to -UserName.
 
+.PARAMETER AdministratorUser
+    Only add the key to administrators_authorized_keys, not to the
+    user's own authorized_keys file. Use this to force the admin
+    path when the admin check cannot tell. Pass only one of
+    -StandardUser or -AdministratorUser.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
 #>
@@ -46,7 +52,9 @@ param(
 
     [string]$UserName = $env:USERNAME,
 
-    [switch]$StandardUser
+    [switch]$StandardUser,
+
+    [switch]$AdministratorUser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,9 +107,15 @@ if (-not $profileItem -and $UserName -match '@') {
 }
 $profilePath = if ($profileItem) { $profileItem.FullName } else { $null }
 if (-not $profilePath) {
-    # Fall back to the current user's profile.
+    # A named -UserName that does not resolve must stop here. Falling
+    # back to the current user's profile would write the key into the
+    # wrong profile, and the icacls grant for -UserName would fail.
+    if ($PSBoundParameters.ContainsKey('UserName')) {
+        throw "Profile for '$UserName' not found under C:\Users. Check the username and re-run."
+    }
+    # No -UserName was passed, so the target is the current user.
     $profilePath = $env:USERPROFILE
-    Write-Host "Could not resolve profile for '$UserName'; using $profilePath." -ForegroundColor Yellow
+    Write-Host "Could not resolve the profile; using $profilePath." -ForegroundColor Yellow
 }
 
 $userSshDir   = Join-Path $profilePath '.ssh'
@@ -112,11 +126,18 @@ Write-Host "Adding public key..." -ForegroundColor Cyan
 # Write only the file that applies to the target account. OpenSSH reads
 # administrators_authorized_keys for admins and the user's own
 # authorized_keys for standard accounts - and the admin file applies to
-# every admin on the PC, not just -UserName. So do not write both by
-# default. Determine whether -UserName is an admin from the local
+# every admin on the PC, not just -UserName. So never write both.
+# Determine whether -UserName is an admin from the local
 # Administrators group (SID S-1-5-32-544). Compare SIDs for local
-# accounts; fall back to name matching for domain accounts. If the
-# check cannot tell, write both and say so, so the key still works.
+# accounts; fall back to name matching for domain accounts.
+# Get-LocalGroupMember fails on PCs where the group contains Entra
+# (AzureAD) or orphaned members, so fall back to ADSI, which lists
+# the members without resolving each one. If the check still cannot
+# tell, stop instead of writing both: a key in the admin file works
+# for every admin on the PC.
+if ($StandardUser -and $AdministratorUser) {
+    throw "Pass only one of -StandardUser or -AdministratorUser."
+}
 $targetSid = (Get-LocalUser $UserName -ErrorAction SilentlyContinue).SID.Value
 $adminMembers = Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue
 $targetIsAdmin = $null
@@ -130,7 +151,20 @@ if ($adminMembers) {
         $shortName = ($UserName -split '@')[0] -replace '^.*\\', ''
         $targetIsAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$shortName" }).Count -gt 0
     }
+} else {
+    try {
+        $adminGroup = [ADSI]'WinNT://./Administrators,group'
+        $adminNames = @($adminGroup.Members() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
+    } catch {
+        $adminNames = @()
+    }
+    if ($adminNames.Count -gt 0) {
+        $shortName = ($UserName -split '@')[0] -replace '^.*\\', ''
+        $targetIsAdmin = ($adminNames -contains $UserName) -or ($adminNames -contains $shortName)
+    }
 }
+if ($AdministratorUser) { $targetIsAdmin = $true }
+if ($StandardUser) { $targetIsAdmin = $false }
 if ($StandardUser) {
     Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
     Write-Host "StandardUser: skipping the administrators file." -ForegroundColor DarkGray
@@ -144,10 +178,7 @@ if ($StandardUser) {
     Write-Host "'$UserName' is a standard user, so the key goes in the user file only." -ForegroundColor DarkGray
     $keyFile = $userAuthKeys
 } else {
-    Write-Host "Could not tell whether '$UserName' is an administrator; adding the key to both files." -ForegroundColor Yellow
-    Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
-    Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
-    $keyFile = $null
+    throw "Cannot tell if '$UserName' is an administrator. Re-run with -StandardUser if it is a standard account, or -AdministratorUser if it is an administrator account."
 }
 
 Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
@@ -196,15 +227,23 @@ if (-not $port22Rules) {
 }
 
 # Tailscale check - warn, don't fail. Muse needs the PC on the same tailnet.
-$tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
-if (-not $tailscale) {
+# Tailscale is not on PATH in this session if it was installed after
+# PowerShell was opened, so fall back to the default install location.
+$tailscaleExe = $null
+$tailscaleCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+if ($tailscaleCmd) { $tailscaleExe = $tailscaleCmd.Source }
+if (-not $tailscaleExe) {
+    $candidate = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+    if (Test-Path $candidate) { $tailscaleExe = $candidate }
+}
+if (-not $tailscaleExe) {
     Write-Host ""
     Write-Host "Tailscale does not seem to be installed. Install it from https://tailscale.com/download/windows and sign in, then run 'tailscale ip' to get this PC's Tailscale IP." -ForegroundColor Yellow
 } else {
     # Do not call .Trim() on the result directly: when Tailscale is not
     # connected the pipeline returns $null, and .Trim() on $null throws
     # under $ErrorActionPreference = 'Stop'.
-    $ip = & tailscale ip --ipv4 2>$null | Select-Object -First 1
+    $ip = & $tailscaleExe ip --ipv4 2>$null | Select-Object -First 1
     if ($ip) {
         $ip = $ip.Trim()
         Write-Host ""
