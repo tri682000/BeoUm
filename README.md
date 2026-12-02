@@ -57,6 +57,8 @@ BeoUm/
 ├── README.md
 ├── LICENSE
 ├── CONTRIBUTING.md
+├── SECURITY.md
+├── .gitignore
 ├── docs/
 │   └── connect-muse-to-pc.md      # SSH over Tailscale, step by step
 └── scripts/

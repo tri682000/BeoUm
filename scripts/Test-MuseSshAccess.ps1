@@ -79,9 +79,19 @@ Test-Step -Name "Key file permissions are locked down ($keyFile)" -Check {
     # Inheritance must be disabled, and only SYSTEM, Administrators,
     # and the owning account may have access. Anything broader (for
     # example Everyone) makes OpenSSH refuse the key.
+    # Compare SIDs, not names: "Administrators" and "SYSTEM" are
+    # localized on non-English Windows, SIDs are not.
     if (-not $acl.AreAccessRulesProtected) { return $false }
-    $allowed = @('NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators', "$env:USERDOMAIN\$env:USERNAME", $env:USERNAME)
-    $bad = @($acl.Access | Where-Object { $allowed -notcontains $_.IdentityReference.Value })
+    $userSid = ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+    $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $userSid)
+    $bad = @($acl.Access | Where-Object {
+        try {
+            $sid = $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        } catch {
+            $sid = $null
+        }
+        ($null -eq $sid) -or ($allowedSids -notcontains $sid)
+    })
     ($bad.Count -eq 0) -and ($acl.Access.Count -ge 1)
 } -Fix "Re-run the install script — it locks the permissions down. Wrong permissions are the most common cause of 'Permission denied (publickey)'."
 
@@ -96,17 +106,26 @@ Test-Step -Name "Firewall rule 'OpenSSH SSH Server (sshd)' is enabled" -Check {
 
 # A warning flags a hardening gap without failing the run. An unscoped
 # port 22 rule does not break the connection, but it leaves SSH reachable
-# from any network, not just Tailscale.
+# from any network, not just Tailscale. Check every inbound rule on port
+# 22 (there can be more than one, and display names are localized), and
+# require both the IPv4 and the IPv6 Tailscale ranges.
+$tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
 $unscopedPort22 = @()
-foreach ($name in @("OpenSSH SSH Server (sshd)", "OpenSSH-Server-In-TCP")) {
-    $r = Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue
-    if (-not $r -or $r.Enabled -ne 'True') { continue }
+$port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
+    ($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22'
+}
+foreach ($r in $port22Rules) {
+    if ($r.Enabled -ne 'True') { continue }
     $addr = (Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue).RemoteAddress
-    if ($addr -notcontains '100.64.0.0/10') { $unscopedPort22 += $name }
+    $scoped = $true
+    foreach ($range in $tailscaleRanges) {
+        if ($addr -notcontains $range) { $scoped = $false }
+    }
+    if (-not $scoped) { $unscopedPort22 += $r.DisplayName }
 }
 if ($unscopedPort22.Count -gt 0) {
     Write-Host "[WARN] Port 22 is open to networks other than Tailscale ($($unscopedPort22 -join ', '))" -ForegroundColor Yellow
-    Write-Host "       Scope each rule to Tailscale: Set-NetFirewallRule -DisplayName '<name>' -RemoteAddress 100.64.0.0/10. See the guide's Security section." -ForegroundColor Yellow
+    Write-Host "       Scope every port 22 rule to Tailscale: Set-NetFirewallRule -Name '<rule>' -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'. See the guide's Security section." -ForegroundColor Yellow
 }
 
 $tailscale = Get-Command tailscale -ErrorAction SilentlyContinue

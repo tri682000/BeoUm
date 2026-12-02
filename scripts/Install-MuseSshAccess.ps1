@@ -37,6 +37,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# The public key must be exactly one line. A key with a line break (or
+# key options such as command= / from=) must never be written to
+# authorized_keys. ValidatePattern above already requires the ssh- form;
+# this rejects any embedded newline outright.
+if ($PublicKey -match "[\r\n]") {
+    throw "PublicKey must be a single line. It contains a line break."
+}
+
 function Add-KeyIfMissing {
     param([string]$Path, [string]$Key)
     New-Item -ItemType Directory -Force -Path (Split-Path $Path) | Out-Null
@@ -75,11 +83,40 @@ Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
 Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
 
 Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
-icacls $userAuthKeys /inheritance:r /grant "SYSTEM:(F)" /grant "${UserName}:(F)" | Out-Null
-icacls $adminAuthKeys /inheritance:r /grant "SYSTEM:(F)" /grant "Administrators:(F)" | Out-Null
+# Use SIDs, not names, for the built-in accounts: "SYSTEM" and
+# "Administrators" are localized on non-English Windows and icacls
+# fails there. *S-1-5-18 is Local System, *S-1-5-32-544 is the
+# Administrators group. The user's own account name resolves in any
+# locale, so it stays a name.
+icacls $userAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "${UserName}:(F)" | Out-Null
+icacls $adminAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" | Out-Null
 
 Write-Host "Restarting SSH service..." -ForegroundColor Cyan
 Restart-Service sshd
+
+# Scope the firewall rules to Tailscale only, so SSH is not reachable from
+# the LAN or public Wi-Fi. Find every inbound rule on port 22 and scope
+# it — don't rely on display names, which are localized, and don't assume
+# there is only one rule. Windows creates its own rule as well as the
+# OpenSSH one. Scope both the IPv4 range (100.64.0.0/10) and Tailscale's
+# IPv6 range (fd7a:115c:a1e0::/48), or port 22 stays open on IPv6.
+# Best effort: a rule that cannot be scoped is reported, not fatal.
+Write-Host "Scoping firewall rules to Tailscale only..." -ForegroundColor Cyan
+$tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
+$port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
+    ($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22'
+}
+foreach ($r in $port22Rules) {
+    try {
+        Set-NetFirewallRule -Name $r.Name -RemoteAddress $tailscaleRanges -ErrorAction Stop
+        Write-Host "Scoped '$($r.DisplayName)' to Tailscale." -ForegroundColor DarkGray
+    } catch {
+        Write-Host "Could not scope firewall rule '$($r.DisplayName)': $_" -ForegroundColor Yellow
+    }
+}
+if (-not $port22Rules) {
+    Write-Host "No inbound port 22 firewall rule found to scope." -ForegroundColor Yellow
+}
 
 # Tailscale check — warn, don't fail. Muse needs the PC on the same tailnet.
 $tailscale = Get-Command tailscale -ErrorAction SilentlyContinue

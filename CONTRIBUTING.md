@@ -7,7 +7,9 @@ Thanks for helping improve this setup. Keep it practical: every change should ma
 - **Test on a real PC.** Don't submit a step or a script change you haven't run yourself.
 - **Keep it do-it-yourself.** Prefer clear steps and scripts the user can run themselves over anything that needs the AI to do it for them.
 - **Record dead ends.** If a route fails (a tool, a setting, a script), note it in the relevant guide so the next person doesn't repeat it.
-- **Don't commit secrets.** No private keys, passwords, tokens, or personal addresses. Public keys are fine, but prefer parameters and placeholders so the scripts work for anyone.
+- **Don't commit secrets or personal data.** No private keys, passwords, tokens, or personal addresses — and no real IPs, usernames, hostnames, tailnet names (`*.ts.net`), emails or phone numbers in examples either. Use placeholders: `100.x.y.z` for a Tailscale IP and `your.username` for a username. A real IP or username in an example is a leak, even if it looks harmless.
+- **Scripts get a line-by-line review.** Any pull request that touches `scripts/` is reviewed line by line before merging. These scripts run as Administrator on someone's PC — read every line.
+- **Report security problems privately.** Do not open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md) for how to report it.
 - **Keep it focused.** This repo is only about connecting Muse to a PC. Other projects (e.g. Civil 3D MCP) live in their own repos.
 
 ## How to contribute
