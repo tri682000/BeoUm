@@ -11,7 +11,7 @@ Lets Muse (your personal AI, running on its own VM) log in to a Windows PC over 
 
 ### How Muse joins your tailnet
 
-Muse runs on its own virtual machine, not on your PC. For Muse to reach the PC over Tailscale, Muse's VM must be a node on the same tailnet as the PC. You authorise that in your Tailscale admin console — for example by sharing the tailnet with Muse's node, or by giving Muse an auth key to join. The exact step depends on how your Muse is set up; the point is that **you** put Muse on the tailnet, Muse cannot join it by itself. Once Muse is on the tailnet, it reaches the PC at its `100.x.x.x` Tailscale IP. (Muse's own network routes that connection through its egress proxy — that is Muse's side, you don't need to do anything about it.)
+Muse runs on its own virtual machine, not on your PC. For Muse to reach the PC over Tailscale, Muse's VM must be a node on the same tailnet as the PC. You authorise that in your Tailscale admin console — for example by sharing this PC with Muse's Tailscale account (node sharing), or by giving Muse a one-time, expiring, tagged auth key to join. The exact step depends on how your Muse is set up; the point is that **you** put Muse on the tailnet, Muse cannot join it by itself. Once Muse is on the tailnet, it reaches the PC at its `100.x.x.x` Tailscale IP. (Muse's own network routes that connection through its egress proxy — that is Muse's side, you don't need to do anything about it.)
 
 ### Get this repo onto the PC
 
@@ -62,22 +62,28 @@ ssh-keygen -t ed25519 -C "muse-vm-to-desktop"
 # Run this on Muse's side, not on the PC.
 ```
 
-Put the public key in **both** of these files (admin accounts use the second one):
+Which file the key goes in depends on the account type:
 
-- `C:\Users\<your-username>\.ssh\authorized_keys`
-- `C:\ProgramData\ssh\administrators_authorized_keys`
+- **Administrator account** → `C:\ProgramData\ssh\administrators_authorized_keys` only. OpenSSH ignores the user file for admins. Note that this file applies to **every** admin account on the PC, not just yours — a key here works for any admin.
+- **Standard account** → `C:\Users\<your-username>\.ssh\authorized_keys` only.
 
-In admin PowerShell. This **appends** the key (it never replaces the file, so other keys already there are kept):
+The install script puts the key in both files by default (harmless for an admin, since the user file is ignored). For a standard account, run it with `-StandardUser` to skip the admin file.
+
+In admin PowerShell. This **appends** the key (it never replaces the file, so other keys already there are kept). If the file's last line has no trailing newline, start the new key on a fresh line first, or the new key is glued onto the previous one and both break:
 
 ```powershell
 $key = "ssh-ed25519 AAAA... your-key-comment"
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.ssh" | Out-Null
 if (-not (Test-Path "$env:USERPROFILE\.ssh\authorized_keys") -or -not ((Get-Content "$env:USERPROFILE\.ssh\authorized_keys" -Raw) -match [regex]::Escape($key))) {
-    $key | Out-File -FilePath "$env:USERPROFILE\.ssh\authorized_keys" -Encoding ascii -Append
+    $prefix = ''
+    if ((Test-Path "$env:USERPROFILE\.ssh\authorized_keys") -and (Get-Item "$env:USERPROFILE\.ssh\authorized_keys").Length -gt 0 -and ((Get-Content "$env:USERPROFILE\.ssh\authorized_keys" -Raw) -notmatch "\r?\n$")) { $prefix = [Environment]::NewLine }
+    Add-Content -Path "$env:USERPROFILE\.ssh\authorized_keys" -Value ($prefix + $key) -Encoding ascii
 }
 New-Item -ItemType Directory -Force -Path "C:\ProgramData\ssh" | Out-Null
 if (-not (Test-Path "C:\ProgramData\ssh\administrators_authorized_keys") -or -not ((Get-Content "C:\ProgramData\ssh\administrators_authorized_keys" -Raw) -match [regex]::Escape($key))) {
-    $key | Out-File -FilePath "C:\ProgramData\ssh\administrators_authorized_keys" -Encoding ascii -Append
+    $prefix = ''
+    if ((Test-Path "C:\ProgramData\ssh\administrators_authorized_keys") -and (Get-Item "C:\ProgramData\ssh\administrators_authorized_keys").Length -gt 0 -and ((Get-Content "C:\ProgramData\ssh\administrators_authorized_keys" -Raw) -notmatch "\r?\n$")) { $prefix = [Environment]::NewLine }
+    Add-Content -Path "C:\ProgramData\ssh\administrators_authorized_keys" -Value ($prefix + $key) -Encoding ascii
 }
 ```
 
@@ -85,11 +91,11 @@ if (-not (Test-Path "C:\ProgramData\ssh\administrators_authorized_keys") -or -no
 
 ## Step 4 — Lock down the key file permissions (SSH refuses the key if this is skipped)
 
-In the same admin PowerShell:
+In the same admin PowerShell. Use SIDs, not names, for the built-in accounts — "SYSTEM" and "Administrators" are localized on non-English Windows and icacls fails there. `*S-1-5-18` is Local System, `*S-1-5-32-544` is the Administrators group. Your own account name resolves in any locale, so it stays a name:
 
 ```powershell
-icacls "$env:USERPROFILE\.ssh\authorized_keys" /inheritance:r /grant "SYSTEM:(F)" /grant "${env:USERNAME}:(F)"
-icacls "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "SYSTEM:(F)" /grant "Administrators:(F)"
+icacls "$env:USERPROFILE\.ssh\authorized_keys" /inheritance:r /grant "*S-1-5-18:(F)" /grant "${env:USERNAME}:(F)"
+icacls "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)"
 ```
 
 ## Step 5 — Restart SSH and check it
@@ -100,10 +106,10 @@ Restart-Service sshd
 
 The firewall rule **"OpenSSH SSH Server (sshd)"** is created automatically and should be enabled. The SSH listener is on port 22.
 
-To check the setup worked, run the test script:
+To check the setup worked, run the test script. Use the execution-policy bypass — running it plainly fails under the default `Restricted` policy:
 
 ```powershell
-.\scripts\Test-MuseSshAccess.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\Test-MuseSshAccess.ps1
 ```
 
 It checks the SSH service, the key files and their permissions, the firewall rule, and your Tailscale IP, and prints a pass/fail summary.
@@ -141,17 +147,35 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
 
 - **A key in `administrators_authorized_keys` is full admin.** Anyone (or any AI) with the matching private key can run anything as Administrator on this PC. Only add a key you trust, and only for an AI you trust.
 - **Prefer a standard account if you can.** If Muse only needs to run commands as a normal user, add the key to that user's `authorized_keys` only (not the administrators file) and skip the admin file entirely. The install script adds the key to both files; for a standard account, add it to the user file only.
-- **Scope the firewall rules to Tailscale.** Windows creates its own rule as well as the `OpenSSH SSH Server (sshd)` rule, and both allow port 22 on any network by default, including LAN and public Wi-Fi. Scope every port 22 rule to the Tailscale ranges so SSH is only reachable over the tailnet — the IPv4 range `100.64.0.0/10` **and** Tailscale's IPv6 range `fd7a:115c:a1e0::/48` (without the IPv6 range, port 22 stays open on IPv6). The install script does this for you; if you followed the manual steps instead, run:
+- **Scope the firewall rules to Tailscale.** There is usually one built-in rule for SSH (rule name `OpenSSH-Server-In-TCP`, display name `OpenSSH SSH Server (sshd)`), plus any rules you created yourself. By default it allows port 22 on any network, including LAN and public Wi-Fi. Scope every port 22 rule to the Tailscale ranges so SSH is only reachable over the tailnet — the IPv4 range `100.64.0.0/10` **and** Tailscale's IPv6 range `fd7a:115c:a1e0::/48` (without the IPv6 range, port 22 stays open on IPv6). The install script does this for you; if you followed the manual steps instead, run (using the rule *name*, not the display name — display names are localized on non-English Windows):
 
   ```powershell
-  Set-NetFirewallRule -DisplayName "OpenSSH SSH Server (sshd)" -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'
-  Set-NetFirewallRule -DisplayName "OpenSSH-Server-In-TCP" -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'
+  Set-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'
   ```
 
-  If the second rule does not exist on your PC, that command will say so — that is fine. Do not rely on display names alone to find the rules (they are localized on non-English Windows); the install script and the test script find every port 22 rule by its port instead. The test script warns you if any port 22 rule is still open to everywhere.
-- **Limit Muse in Tailscale.** In the Tailscale admin console you can add an ACL that lets Muse's node reach only this PC on port 22, and nothing else on your tailnet.
-- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Before you change it, back the file up (`Copy-Item C:\ProgramData\ssh\sshd_config C:\ProgramData\ssh\sshd_config.bak`), and if you edit it with PowerShell write it without a BOM (`Set-Content -Encoding ascii`), because a BOM can break the config. After editing, validate it with `sshd -t` before restarting sshd — a bad config locks you out. Then verify it took effect with `sshd -T | findstr passwordauthentication` (it should print `passwordauthentication no`). Test key login in a new session before closing your current one, so you are never locked out.
-- **Turn on secret scanning.** On GitHub, enable secret scanning with push protection for this repo (Settings → Code security → Secret scanning). It is free for public repos and blocks accidental pushes of keys and tokens. The `.gitignore` already excludes common key files; consider adding gitleaks as a pre-commit hook for a second layer.
+  Do not rely on display names alone to find the rules; the install script and the test script find every port 22 rule by its port instead. The test script warns you if any port 22 rule is still open to everywhere.
+- **Limit Muse in Tailscale.** In the Tailscale admin console you can add an ACL that lets Muse's node reach only this PC on port 22, and nothing else on your tailnet. For example, if Muse's node is tagged `tag:muse` and this PC is tagged `tag:pc`:
+
+  ```json
+  "acls": [
+    { "action": "accept", "src": ["tag:muse"], "dst": ["tag:pc:22"] }
+  ]
+  ```
+
+  Replace the tags with your own. See the Tailscale docs on ACLs and tags for the full syntax.
+- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Before you change it, back the file up and use a concrete edit (this replaces any existing `PasswordAuthentication` line, commented or not):
+
+  ```powershell
+  $cfg = 'C:\ProgramData\ssh\sshd_config'
+  Copy-Item $cfg "$cfg.bak"
+  # Remove any existing PasswordAuthentication line, then put the setting
+  # at the top of the file. sshd uses the first value it finds, so this
+  # applies everywhere (the Match block at the end cannot override it).
+  $text = (Get-Content $cfg -Raw) -replace '(?m)^#?\s*PasswordAuthentication\s+\w+\r?\n', ''
+  Set-Content $cfg -Value ("PasswordAuthentication no`r`n" + $text) -Encoding ascii -NoNewline
+  ```
+
+  Writing with `-Encoding ascii` avoids a BOM, which can break the config. After editing, validate it with `sshd -t` before restarting sshd — a bad config locks you out. Then verify it took effect with `sshd -T | findstr passwordauthentication` (it should print `passwordauthentication no`). Test key login in a new session before closing your current one, so you are never locked out.
 
 ## Revoke / uninstall
 
@@ -162,18 +186,16 @@ To remove Muse's access completely:
 # 2. Stop and disable the SSH service:
 Stop-Service sshd
 Set-Service sshd -StartupType Disabled
-# 3. Remove the firewall rules (by display name and by rule name — the
-# built-in rule's name is OpenSSH-Server-In-TCP):
-Remove-NetFirewallRule -DisplayName "OpenSSH SSH Server (sshd)"
-Remove-NetFirewallRule -DisplayName "OpenSSH-Server-In-TCP"
-Remove-NetFirewallRule -Name "OpenSSH-Server-In-TCP"
+# 3. Remove the firewall rule (by name — the built-in rule's name is
+# OpenSSH-Server-In-TCP):
+Remove-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -ErrorAction SilentlyContinue
 # 4. Optional: uninstall Tailscale, or remove Muse's node from your tailnet in the Tailscale admin console.
 ```
 
 ## Notes and lessons learned
 
 - **Muse tunnels through its own proxy.** Direct SSH from Muse's VM is blocked by the network; Muse routes through its egress proxy. That's Muse's side — you don't need to do anything.
-- **GUI apps launched from SSH run hidden.** They run in session 0 and you can't see them. To show a window to you, Muse launches it via a scheduled task (`schtasks`). For example, to open Notepad visibly: `schtasks /create /tn "MuseShowNotepad" /tr "notepad.exe" /sc once /st 00:00 /f` then `schtasks /run /tn "MuseShowNotepad"` — the task runs in your session so you can see it. That's normal.
+- **GUI apps launched from SSH run hidden.** They run in session 0 and you can't see them. To show a window to you, Muse launches it via a scheduled task (`schtasks`). For example, to open Notepad visibly: `schtasks /create /tn "MuseShowNotepad" /tr "notepad.exe" /sc once /st 00:00 /it /f` then `schtasks /run /tn "MuseShowNotepad"` — the `/it` makes it run in your session so you can see it. Delete it afterwards with `schtasks /delete /tn "MuseShowNotepad" /f`. That's normal.
 - **Don't use RDP as the working route.** RDP locks your screen (one interactive session). SSH + scheduled tasks lets Muse work WITH you on the same PC without locking it or stealing your cursor.
 - **Don't use Quick Assist, TeamViewer, AnyDesk, Chrome Remote Desktop, or RustDesk** for this — in our setup they were all tried and blocked or failed. Your environment may differ, but they did not work for us.
 - **The iPhone cannot be remote-controlled like a PC** (Apple doesn't allow it). The Muse app on the phone is the route for phone work.
@@ -181,7 +203,7 @@ Remove-NetFirewallRule -Name "OpenSSH-Server-In-TCP"
 ## Troubleshooting
 
 - **SSH says "Invalid user".** You are using a domain account with the bare username. Use the full UPN instead (see Step 6), or use a local account.
-- **SSH refuses the key / "Permission denied (publickey)".** The key file permissions are wrong, or the key is in the wrong file. Re-run the install script (it sets both files and locks the permissions down), then run the test script to see what's wrong.
+- **SSH refuses the key / "Permission denied (publickey)".** The key file permissions are wrong, or the key is in the wrong file. Re-run the install script (it sets both files and locks the permissions down), then run the test script to see what's wrong. To see why logins are refused, check the SSH log: `Get-WinEvent -LogName OpenSSH/Operational -MaxEvents 30`.
 - **Muse can't reach the PC.** Make sure the PC is on, Tailscale is running and says Connected, and the IP you gave Muse is current. Run `tailscale ip` and compare.
 - **The SSH service won't start.** Make sure you ran PowerShell as Administrator. Check with `Get-Service sshd` — it should say Running, and its StartupType should be Automatic.
-- **The firewall blocks SSH.** The rules "OpenSSH SSH Server (sshd)" and "OpenSSH-Server-In-TCP" should exist and be enabled. Re-run the install script, or check with `Get-NetFirewallRule -DisplayName "OpenSSH SSH Server (sshd)"`.
+- **The firewall blocks SSH.** The built-in rule (name `OpenSSH-Server-In-TCP`, display name `OpenSSH SSH Server (sshd)`) should exist and be enabled. Re-run the install script, or check with `Get-NetFirewallRule -Name "OpenSSH-Server-In-TCP"`.

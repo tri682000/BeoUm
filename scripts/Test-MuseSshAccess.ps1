@@ -14,7 +14,7 @@
     docs/connect-muse-to-pc.md for the full guide.
 
 .EXAMPLE
-    .\Test-MuseSshAccess.ps1
+    powershell -ExecutionPolicy Bypass -File .\Test-MuseSshAccess.ps1
 #>
 [CmdletBinding()]
 param()
@@ -63,15 +63,19 @@ $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
 
 function Test-KeyPresent {
     param([string]$Path)
-    (Test-Path $Path) -and ((Get-Content $Path -Raw) -match 'ssh-(ed25519|rsa|ecdsa) [A-Za-z0-9+/=]+')
+    (Test-Path $Path) -and ((Get-Content $Path -Raw) -match '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+')
 }
 
-Test-Step -Name "Public key is in an authorized_keys file" -Check {
-    (Test-KeyPresent $userAuthKeys) -or (Test-KeyPresent $adminAuthKeys)
-} -Fix "Run the install script with your AI's public key."
+# Check the key file that applies to this account. OpenSSH reads
+# administrators_authorized_keys for admin accounts and the user's own
+# authorized_keys for standard accounts — checking the wrong file gives a
+# false pass (sshd ignores the user file for admins).
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-544')
+$keyFile = if ($isAdmin) { $adminAuthKeys } else { $userAuthKeys }
 
-# Permissions matter for whichever file actually holds the key.
-$keyFile = if (Test-KeyPresent $adminAuthKeys) { $adminAuthKeys } elseif (Test-KeyPresent $userAuthKeys) { $userAuthKeys } else { $adminAuthKeys }
+Test-Step -Name "Public key is in $keyFile" -Check {
+    Test-KeyPresent $keyFile
+} -Fix "Run the install script with your AI's public key."
 
 Test-Step -Name "Key file permissions are locked down ($keyFile)" -Check {
     if (-not (Test-Path $keyFile)) { return $false }
@@ -109,7 +113,10 @@ Test-Step -Name "Firewall rule 'OpenSSH SSH Server (sshd)' is enabled" -Check {
 # from any network, not just Tailscale. Check every inbound rule on port
 # 22 (there can be more than one, and display names are localized), and
 # require both the IPv4 and the IPv6 Tailscale ranges.
-$tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
+# Windows may return an IPv4 range in mask form (100.64.0.0/255.192.0.0)
+# instead of CIDR form (100.64.0.0/10) — accept both.
+$ipv4Forms = @('100.64.0.0/10', '100.64.0.0/255.192.0.0')
+$ipv6Forms = @('fd7a:115c:a1e0::/48')
 $unscopedPort22 = @()
 $port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
     ($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22'
@@ -117,15 +124,21 @@ $port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyConti
 foreach ($r in $port22Rules) {
     if ($r.Enabled -ne 'True') { continue }
     $addr = (Get-NetFirewallAddressFilter -AssociatedNetFirewallRule $r -ErrorAction SilentlyContinue).RemoteAddress
-    $scoped = $true
-    foreach ($range in $tailscaleRanges) {
-        if ($addr -notcontains $range) { $scoped = $false }
-    }
-    if (-not $scoped) { $unscopedPort22 += $r.DisplayName }
+    $hasIPv4 = ($ipv4Forms | Where-Object { $addr -contains $_ }).Count -gt 0
+    $hasIPv6 = ($ipv6Forms | Where-Object { $addr -contains $_ }).Count -gt 0
+    if (-not ($hasIPv4 -and $hasIPv6)) { $unscopedPort22 += $r.DisplayName }
 }
 if ($unscopedPort22.Count -gt 0) {
     Write-Host "[WARN] Port 22 is open to networks other than Tailscale ($($unscopedPort22 -join ', '))" -ForegroundColor Yellow
     Write-Host "       Scope every port 22 rule to Tailscale: Set-NetFirewallRule -Name '<rule>' -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'. See the guide's Security section." -ForegroundColor Yellow
+}
+
+# Warn if password login is still on. Key-only is the secure setting;
+# a password that can be guessed is the weak point once the key is in place.
+$sshdT = (& sshd -T 2>$null)
+if ($sshdT -and ($sshdT -match '(?i)^passwordauthentication\s+yes')) {
+    Write-Host "[WARN] Password login is still enabled (passwordauthentication yes)." -ForegroundColor Yellow
+    Write-Host "       Set 'PasswordAuthentication no' in C:\ProgramData\ssh\sshd_config (above the Match block), run 'sshd -t', then restart sshd. See the guide's Security section." -ForegroundColor Yellow
 }
 
 $tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
@@ -154,6 +167,15 @@ if ($tailscale) {
         Write-Host "Give this IP and the SSH username '$sshUser' to Muse so it can test the connection."
         if ($upn -and $upn -ne $env:USERNAME) {
             Write-Host "Note: this is a domain account, so the UPN (not the bare username) is the SSH login." -ForegroundColor Yellow
+        }
+        # A Microsoft or Entra account is not a local account, and whoami
+        # /upn does not return a usable login for it. The bare username
+        # will not work — warn and show what whoami reports.
+        if ($env:USERDOMAIN -ne $env:COMPUTERNAME) {
+            $who = (& whoami 2>$null)
+            if ($who) { $who = $who.Trim() }
+            Write-Host "Note: this is not a local account (whoami reports: $who)." -ForegroundColor Yellow
+            Write-Host "For a Microsoft account the SSH username is 'MicrosoftAccount\<your email>'; for Entra ID use 'AzureAD\<your email>' or the UPN. See the guide, Step 6." -ForegroundColor Yellow
         }
     }
 }

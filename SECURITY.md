@@ -4,7 +4,7 @@
 
 Do **not** open a public issue for a security problem.
 
-Use GitHub's private vulnerability reporting for this repo (Security → Report a vulnerability), or contact the maintainer privately. Give enough detail to reproduce the problem, and allow time for a fix before disclosing it publicly.
+Use GitHub's private vulnerability reporting for this repo (Security → Report a vulnerability). If that button is missing (private reporting is not enabled), open an issue titled "Private security report requested" with no details in the body — the maintainer will contact you privately. Give enough detail to reproduce the problem once you have a private channel, and allow time for a fix before disclosing it publicly.
 
 ## What this repo is
 

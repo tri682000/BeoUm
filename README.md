@@ -2,7 +2,7 @@
 
 **BeoUm** (Vietnamese for "little fat one" — the name of Terry's personal AI assistant) is a setup guide for connecting **Muse** to a Windows PC over SSH, so Muse can run commands and work with you on that PC — without locking your screen.
 
-Muse is Meta's personal AI agent — your own AI that runs on its own virtual machine and works for you. This repo is a repeatable, do-it-yourself setup. Run the script or follow the guide, on any Windows PC. It packages a working install, including the dead ends to skip.
+Muse ([muse.ai](https://muse.ai)) is Meta's personal AI agent — your own AI that runs on its own virtual machine and works for you. This repo is a repeatable, do-it-yourself setup. Run the script or follow the guide, on any Windows PC. It packages a working install, including the dead ends to skip.
 
 ## Who is this for?
 
@@ -18,25 +18,25 @@ Muse connects over SSH. It does **not** use RDP as the working route, because RD
 
 ## Quick start
 
-Get the repo onto the PC first — clone it, or download the ZIP from GitHub and extract it:
+Get the repo onto the PC first — clone it, or download the ZIP from GitHub and extract it. On the PC, in **PowerShell as Administrator**:
 
 ```powershell
 git clone https://github.com/tri682000/BeoUm.git
+cd BeoUm
+# Unblock the downloaded scripts (Windows blocks scripts from the internet):
+Get-ChildItem -Recurse | Unblock-File
+# 1. Install Tailscale, sign in, note the PC's Tailscale IP (100.x.x.x).
+# 2. Install OpenSSH Server and add your AI's public key:
+powershell -ExecutionPolicy Bypass -File .\scripts\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... your-key-comment"
 ```
 
-Windows blocks scripts downloaded from the internet, and the default `Restricted` execution policy refuses to run them. Unblock the scripts, then run the installer with the execution policy bypassed. On the PC, in **PowerShell as Administrator**:
+The installer restarts SSH itself, so no separate restart is needed. Then tell Muse the PC's Tailscale IP and your Windows username, and ask it to test the connection. (Ask Muse for its SSH public key first if you don't have it — see the guide, Step 3.)
+
+See [docs/connect-muse-to-pc.md](docs/connect-muse-to-pc.md) for the full step-by-step guide, and run the test script to check the setup worked:
 
 ```powershell
-# 1. Install Tailscale, sign in, note the PC's Tailscale IP (100.x.x.x)
-Get-ChildItem -Path .\BeoUm -Recurse | Unblock-File
-# 2. Install OpenSSH Server and add your AI's public key:
-powershell -ExecutionPolicy Bypass -File .\BeoUm\scripts\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... your-key-comment"
-Restart-Service sshd
+powershell -ExecutionPolicy Bypass -File .\scripts\Test-MuseSshAccess.ps1
 ```
-
-Then tell Muse the PC's Tailscale IP and your Windows username, and ask it to test the connection. (Ask Muse for its SSH public key first if you don't have it — see the guide, Step 3.)
-
-See [docs/connect-muse-to-pc.md](docs/connect-muse-to-pc.md) for the full step-by-step guide, and run [scripts/Test-MuseSshAccess.ps1](scripts/Test-MuseSshAccess.ps1) to check the setup worked.
 
 ## What you need
 
@@ -49,6 +49,8 @@ See [docs/connect-muse-to-pc.md](docs/connect-muse-to-pc.md) for the full step-b
 Tailscale and the SSH service start automatically when the PC boots. So after the PC is off, just turn it on and connect it to the internet — Muse can then connect the same way as before. No setup to redo.
 
 Muse cannot wake a PC that is off. The PC must be on for Muse to connect.
+
+For Tailscale to connect before anyone logs in (for example after a reboot that stops at the login screen), enable "Run unattended" in the Tailscale app. See [Reconnecting after the PC is off](docs/connect-muse-to-pc.md#reconnecting-after-the-pc-is-off) in the guide for the full list of things that can silently break access.
 
 ## Repo structure
 

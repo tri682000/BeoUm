@@ -19,11 +19,15 @@ id_rsa*
 id_ecdsa*
 id_dsa*
 *_ed25519
+*_ecdsa
 *_rsa
+*_dsa
+ssh_host_*
 .ssh/
 known_hosts
 *.ppk
 authorized_keys
 administrators_authorized_keys
 tskey*
+sshd_config*
 sshd_config.bak

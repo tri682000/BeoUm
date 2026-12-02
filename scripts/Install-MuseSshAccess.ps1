@@ -23,16 +23,25 @@
     For a domain account, pass the full UPN (e.g. user@domain.com);
     the bare username is rejected by OpenSSH for domain accounts.
 
+.PARAMETER StandardUser
+    Only add the key to the user's own authorized_keys file, not to
+    administrators_authorized_keys. Use this for a standard (non-admin)
+    account. Without it, the key goes into both files — and the
+    administrators file applies to every admin account on the PC, not
+    just -UserName.
+
 .EXAMPLE
     .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidatePattern('^ssh-(ed25519|rsa|ecdsa) [A-Za-z0-9+/=]+( .+)?$')]
+    [ValidatePattern('^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/=]+( .+)?$')]
     [string]$PublicKey,
 
-    [string]$UserName = $env:USERNAME
+    [string]$UserName = $env:USERNAME,
+
+    [switch]$StandardUser
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,7 +64,14 @@ function Add-KeyIfMissing {
             return
         }
     }
-    $Key | Out-File -FilePath $Path -Encoding ascii -Append
+    # If the file exists and its last line has no trailing newline, start
+    # the new key on a fresh line. Otherwise the new key is glued onto the
+    # previous key and both break.
+    $prefix = ''
+    if ((Test-Path $Path) -and (Get-Item $Path).Length -gt 0 -and ((Get-Content $Path -Raw) -notmatch "\r?\n$")) {
+        $prefix = [Environment]::NewLine
+    }
+    Add-Content -Path $Path -Value ($prefix + $Key) -Encoding ascii
     Write-Host "Key added to $Path" -ForegroundColor Cyan
 }
 
@@ -67,7 +83,10 @@ Start-Service sshd
 Set-Service sshd -StartupType Automatic
 
 # Resolve the user's profile path (works for local and domain accounts).
-$profilePath = (Get-Item "C:\Users\$UserName" -ErrorAction SilentlyContinue)?.FullName
+# Note: no ?. operator here — this script must parse on Windows
+# PowerShell 5.1, which does not have it.
+$profileItem = Get-Item "C:\Users\$UserName" -ErrorAction SilentlyContinue
+$profilePath = if ($profileItem) { $profileItem.FullName } else { $null }
 if (-not $profilePath) {
     # Fall back to the current user's profile.
     $profilePath = $env:USERPROFILE
@@ -80,7 +99,11 @@ $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
 
 Write-Host "Adding public key..." -ForegroundColor Cyan
 Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
-Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
+if (-not $StandardUser) {
+    Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
+} else {
+    Write-Host "StandardUser: skipping the administrators file." -ForegroundColor DarkGray
+}
 
 Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
 # Use SIDs, not names, for the built-in accounts: "SYSTEM" and
@@ -88,8 +111,13 @@ Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
 # fails there. *S-1-5-18 is Local System, *S-1-5-32-544 is the
 # Administrators group. The user's own account name resolves in any
 # locale, so it stays a name.
+# icacls does not trip $ErrorActionPreference, so check $LASTEXITCODE.
 icacls $userAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "${UserName}:(F)" | Out-Null
-icacls $adminAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls failed on $userAuthKeys (exit code $LASTEXITCODE)." }
+if (-not $StandardUser) {
+    icacls $adminAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $adminAuthKeys (exit code $LASTEXITCODE)." }
+}
 
 Write-Host "Restarting SSH service..." -ForegroundColor Cyan
 Restart-Service sshd
@@ -124,8 +152,12 @@ if (-not $tailscale) {
     Write-Host ""
     Write-Host "Tailscale does not seem to be installed. Install it from https://tailscale.com/download/windows and sign in, then run 'tailscale ip' to get this PC's Tailscale IP." -ForegroundColor Yellow
 } else {
-    $ip = (& tailscale ip --ipv4 2>$null | Select-Object -First 1).Trim()
+    # Do not call .Trim() on the result directly: when Tailscale is not
+    # connected the pipeline returns $null, and .Trim() on $null throws
+    # under $ErrorActionPreference = 'Stop'.
+    $ip = & tailscale ip --ipv4 2>$null | Select-Object -First 1
     if ($ip) {
+        $ip = $ip.Trim()
         Write-Host ""
         Write-Host "This PC's Tailscale IP is: $ip" -ForegroundColor Green
     } else {
@@ -137,4 +169,4 @@ if (-not $tailscale) {
 Write-Host ""
 Write-Host "Done. Muse can now SSH in as '$UserName'." -ForegroundColor Green
 Write-Host "Tell Muse this PC's Tailscale IP and the username '$UserName' so it can test the connection."
-Write-Host "To check the setup, run: .\scripts\Test-MuseSshAccess.ps1"
+Write-Host "To check the setup, run: powershell -ExecutionPolicy Bypass -File .\scripts\Test-MuseSshAccess.ps1"
