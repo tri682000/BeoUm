@@ -2,7 +2,7 @@
 
 **BeoUm** (Vietnamese for "little fat one" — the name of Terry's personal AI assistant) is a setup guide for connecting **Muse** to a Windows PC over SSH, so Muse can run commands and work with you on that PC — without locking your screen.
 
-Muse ([muse.ai](https://muse.ai)) is Meta's personal AI agent — your own AI that runs on its own virtual machine and works for you. This repo is a repeatable, do-it-yourself setup. Run the script or follow the guide, on any Windows PC. It packages a working install, including the dead ends to skip.
+Muse ([muse.ai](https://muse.ai)) is Meta's personal AI agent — your own AI that runs on its own virtual machine and works for you. (Muse is rolling out in the US first, so availability may vary.) This repo is a repeatable, do-it-yourself setup. Run the script or follow the guide, on any Windows PC. It packages a working install, including the dead ends to skip.
 
 ## Who is this for?
 
@@ -18,11 +18,17 @@ Muse connects over SSH. It does **not** use RDP as the working route, because RD
 
 ## Quick start
 
-Get the repo onto the PC first — clone it, or download the ZIP from GitHub and extract it. On the PC, in **PowerShell as Administrator**:
+Get the repo onto the PC first. Windows does not ship with Git — install Git for Windows, or download the ZIP from GitHub instead. On the PC, in **PowerShell as Administrator**:
 
 ```powershell
+cd $HOME
 git clone https://github.com/tri682000/BeoUm.git
 cd BeoUm
+```
+
+(A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there.) Then:
+
+```powershell
 # Unblock the downloaded scripts (Windows blocks scripts from the internet):
 Get-ChildItem -Recurse | Unblock-File
 # 1. Install Tailscale, sign in, note the PC's Tailscale IP (100.x.x.x).

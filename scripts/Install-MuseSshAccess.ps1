@@ -4,9 +4,13 @@
     Gives Muse (your AI) SSH access to this Windows PC over Tailscale.
 
 .DESCRIPTION
-    Installs OpenSSH Server, adds the AI's SSH public key to both
-    authorized_keys locations, locks down the key file permissions,
-    and restarts the SSH service.
+    Installs OpenSSH Server, adds the AI's SSH public key to the
+    authorized_keys file that applies to the target account, locks
+    down the key file permissions, and restarts the SSH service.
+    Admin accounts use administrators_authorized_keys; standard
+    accounts use their own authorized_keys. Only the file that
+    applies is written, so the key is not granted to every admin
+    account on the PC.
 
     Safe to re-run: it adds the key only if it is not already there,
     so it will not wipe other keys.
@@ -16,7 +20,7 @@
 
 .PARAMETER PublicKey
     The AI's SSH public key, one line, starting with "ssh-ed25519".
-    This is the PUBLIC key only — never pass a private key here.
+    This is the PUBLIC key only - never pass a private key here.
 
 .PARAMETER UserName
     The Windows user to grant access to. Defaults to the current user.
@@ -25,10 +29,11 @@
 
 .PARAMETER StandardUser
     Only add the key to the user's own authorized_keys file, not to
-    administrators_authorized_keys. Use this for a standard (non-admin)
-    account. Without it, the key goes into both files — and the
-    administrators file applies to every admin account on the PC, not
-    just -UserName.
+    administrators_authorized_keys. Use this to force the standard
+    path when the admin check cannot tell (for example a domain
+    account the local group lookup cannot resolve). Normally you do
+    not need it: the script already writes only the file that
+    applies to -UserName.
 
 .EXAMPLE
     .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
@@ -60,7 +65,7 @@ function Add-KeyIfMissing {
     if (Test-Path $Path) {
         $existing = Get-Content $Path -Raw -ErrorAction SilentlyContinue
         if ($existing -and $existing -match [regex]::Escape($Key.Trim())) {
-            Write-Host "Key already present in $Path — skipping." -ForegroundColor DarkGray
+            Write-Host "Key already present in $Path - skipping." -ForegroundColor DarkGray
             return
         }
     }
@@ -83,7 +88,7 @@ Start-Service sshd
 Set-Service sshd -StartupType Automatic
 
 # Resolve the user's profile path (works for local and domain accounts).
-# Note: no ?. operator here — this script must parse on Windows
+# Note: no ?. operator here - this script must parse on Windows
 # PowerShell 5.1, which does not have it.
 $profileItem = Get-Item "C:\Users\$UserName" -ErrorAction SilentlyContinue
 $profilePath = if ($profileItem) { $profileItem.FullName } else { $null }
@@ -98,11 +103,41 @@ $userAuthKeys = Join-Path $userSshDir 'authorized_keys'
 $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
 
 Write-Host "Adding public key..." -ForegroundColor Cyan
-Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
-if (-not $StandardUser) {
-    Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
-} else {
+# Write only the file that applies to the target account. OpenSSH reads
+# administrators_authorized_keys for admins and the user's own
+# authorized_keys for standard accounts - and the admin file applies to
+# every admin on the PC, not just -UserName. So do not write both by
+# default. Determine whether -UserName is an admin from the local
+# Administrators group (SID S-1-5-32-544). Compare SIDs for local
+# accounts; fall back to name matching for domain accounts. If the
+# check cannot tell, write both and say so, so the key still works.
+$targetSid = (Get-LocalUser $UserName -ErrorAction SilentlyContinue).SID.Value
+$adminMembers = Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue
+$targetIsAdmin = $null
+if ($adminMembers) {
+    if ($targetSid) {
+        $targetIsAdmin = ($adminMembers.SID.Value -contains $targetSid)
+    } else {
+        $targetIsAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$UserName" }).Count -gt 0
+    }
+}
+if ($StandardUser) {
+    Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
     Write-Host "StandardUser: skipping the administrators file." -ForegroundColor DarkGray
+    $keyFile = $userAuthKeys
+} elseif ($targetIsAdmin -eq $true) {
+    Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
+    Write-Host "'$UserName' is an administrator, so the key goes in the administrators file only." -ForegroundColor DarkGray
+    $keyFile = $adminAuthKeys
+} elseif ($targetIsAdmin -eq $false) {
+    Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
+    Write-Host "'$UserName' is a standard user, so the key goes in the user file only." -ForegroundColor DarkGray
+    $keyFile = $userAuthKeys
+} else {
+    Write-Host "Could not tell whether '$UserName' is an administrator; adding the key to both files." -ForegroundColor Yellow
+    Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
+    Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
+    $keyFile = $null
 }
 
 Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
@@ -112,9 +147,12 @@ Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
 # Administrators group. The user's own account name resolves in any
 # locale, so it stays a name.
 # icacls does not trip $ErrorActionPreference, so check $LASTEXITCODE.
-icacls $userAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "${UserName}:(F)" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "icacls failed on $userAuthKeys (exit code $LASTEXITCODE)." }
-if (-not $StandardUser) {
+# Lock down only the file(s) the key went into.
+if ($null -eq $keyFile -or $keyFile -eq $userAuthKeys) {
+    icacls $userAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "${UserName}:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $userAuthKeys (exit code $LASTEXITCODE)." }
+}
+if ($null -eq $keyFile -or $keyFile -eq $adminAuthKeys) {
     icacls $adminAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls failed on $adminAuthKeys (exit code $LASTEXITCODE)." }
 }
@@ -124,10 +162,11 @@ Restart-Service sshd
 
 # Scope the firewall rules to Tailscale only, so SSH is not reachable from
 # the LAN or public Wi-Fi. Find every inbound rule on port 22 and scope
-# it — don't rely on display names, which are localized, and don't assume
-# there is only one rule. Windows creates its own rule as well as the
-# OpenSSH one. Scope both the IPv4 range (100.64.0.0/10) and Tailscale's
-# IPv6 range (fd7a:115c:a1e0::/48), or port 22 stays open on IPv6.
+# it - don't rely on display names, which are localized, and don't assume
+# there is only one rule. There is usually one built-in rule (name
+# OpenSSH-Server-In-TCP), plus any rules created by hand. Scope both the
+# IPv4 range (100.64.0.0/10) and Tailscale's IPv6 range
+# (fd7a:115c:a1e0::/48), or port 22 stays open on IPv6.
 # Best effort: a rule that cannot be scoped is reported, not fatal.
 Write-Host "Scoping firewall rules to Tailscale only..." -ForegroundColor Cyan
 $tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
@@ -146,7 +185,7 @@ if (-not $port22Rules) {
     Write-Host "No inbound port 22 firewall rule found to scope." -ForegroundColor Yellow
 }
 
-# Tailscale check — warn, don't fail. Muse needs the PC on the same tailnet.
+# Tailscale check - warn, don't fail. Muse needs the PC on the same tailnet.
 $tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
 if (-not $tailscale) {
     Write-Host ""
