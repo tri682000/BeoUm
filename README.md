@@ -1,0 +1,87 @@
+# BeoUm
+
+**BeoUm** (Vietnamese for "little fat one" — the name of Terry's personal AI assistant) is a setup guide for connecting **Muse** to a Windows PC over SSH, so Muse can run commands and work with you on that PC — without locking your screen.
+
+Muse is Meta's personal AI agent — your own AI that runs on its own virtual machine and works for you. This repo is a repeatable, do-it-yourself setup. Run the script or follow the guide, on any Windows PC. It packages a working install, including the dead ends to skip.
+
+## Who is this for?
+
+Anyone using Muse who wants it to work on their Windows PC — run commands, open apps, and work with you on the same PC at the same time.
+
+## What Muse can do once connected
+
+- Run commands and scripts on the PC.
+- Open apps and files for you (launched so you can see them on your own screen).
+- Work with you on the same PC, without locking your screen or stealing your cursor.
+
+Muse connects over SSH. It does **not** use RDP as the working route, because RDP locks your screen.
+
+## Quick start
+
+Get the repo onto the PC first — clone it, or download the ZIP from GitHub and extract it:
+
+```powershell
+git clone https://github.com/tri682000/BeoUm.git
+```
+
+Windows blocks scripts downloaded from the internet, and the default `Restricted` execution policy refuses to run them. Unblock the scripts, then run the installer with the execution policy bypassed. On the PC, in **PowerShell as Administrator**:
+
+```powershell
+# 1. Install Tailscale, sign in, note the PC's Tailscale IP (100.x.x.x)
+Get-ChildItem -Path .\BeoUm -Recurse | Unblock-File
+# 2. Install OpenSSH Server and add your AI's public key:
+powershell -ExecutionPolicy Bypass -File .\BeoUm\scripts\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... your-key-comment"
+Restart-Service sshd
+```
+
+Then tell Muse the PC's Tailscale IP and your Windows username, and ask it to test the connection. (Ask Muse for its SSH public key first if you don't have it — see the guide, Step 3.)
+
+See [docs/connect-muse-to-pc.md](docs/connect-muse-to-pc.md) for the full step-by-step guide, and run [scripts/Test-MuseSshAccess.ps1](scripts/Test-MuseSshAccess.ps1) to check the setup worked.
+
+## What you need
+
+- A Windows PC with admin rights. Windows 10 (version 1809 or later) or Windows 11.
+- A Tailscale account. The PC and Muse must be on the same tailnet — you authorise Muse's node to join it in the Tailscale admin console (see the guide).
+- Your AI's SSH **public** key. Never share the private key. Ask Muse for its public key if you don't have it.
+
+## Reconnecting
+
+Tailscale and the SSH service start automatically when the PC boots. So after the PC is off, just turn it on and connect it to the internet — Muse can then connect the same way as before. No setup to redo.
+
+Muse cannot wake a PC that is off. The PC must be on for Muse to connect.
+
+## Repo structure
+
+```
+BeoUm/
+├── README.md
+├── LICENSE
+├── CONTRIBUTING.md
+├── docs/
+│   └── connect-muse-to-pc.md      # SSH over Tailscale, step by step
+└── scripts/
+    ├── Install-MuseSshAccess.ps1  # OpenSSH Server + public key + permissions
+    └── Test-MuseSshAccess.ps1     # Check the setup worked
+```
+
+## Notes
+
+- **Use a local Windows account if you can.** A local account works straight away. A domain account does NOT accept the bare username for SSH — use the full UPN (find it with `whoami /upn`, e.g. `user@domain.com`). See the guide.
+- **GUI apps launched over SSH run hidden.** They run in a separate session and you can't see them. To show a window to you, Muse launches it via a scheduled task. That's normal.
+- **Don't use RDP as the working route.** RDP locks your screen (one interactive session). SSH + scheduled tasks lets Muse work WITH you on the same PC.
+- **Don't use Quick Assist, TeamViewer, AnyDesk, Chrome Remote Desktop, or RustDesk** for this — in our setup they were all tried and blocked or failed. Your environment may differ, but they did not work for us.
+- **Security:** this gives Muse a shell on your PC, and a key in the administrators file means full admin. Read the Security and Revoke/Uninstall sections in the guide before you start.
+
+## Troubleshooting
+
+- **SSH says "Invalid user".** You are using a domain account with the bare username. Use the full UPN instead (see above), or use a local account.
+- **SSH refuses the key.** The key file permissions are wrong. Re-run the install script — it locks the permissions down. Or run the test script to see what's wrong.
+- **Muse can't reach the PC.** Make sure Tailscale is running and says Connected, and that the PC is on. Run `tailscale ip` and check the IP matches the one you gave Muse.
+
+## Credits
+
+- Tailscale: https://tailscale.com
+
+## License
+
+MIT — see [LICENSE](LICENSE).

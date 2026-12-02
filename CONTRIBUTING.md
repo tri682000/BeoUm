@@ -1,0 +1,18 @@
+# Contributing
+
+Thanks for helping improve this setup. Keep it practical: every change should make the setup faster or more reliable on a real Windows PC.
+
+## Guidelines
+
+- **Test on a real PC.** Don't submit a step or a script change you haven't run yourself.
+- **Keep it do-it-yourself.** Prefer clear steps and scripts the user can run themselves over anything that needs the AI to do it for them.
+- **Record dead ends.** If a route fails (a tool, a setting, a script), note it in the relevant guide so the next person doesn't repeat it.
+- **Don't commit secrets.** No private keys, passwords, tokens, or personal addresses. Public keys are fine, but prefer parameters and placeholders so the scripts work for anyone.
+- **Keep it focused.** This repo is only about connecting Muse to a PC. Other projects (e.g. Civil 3D MCP) live in their own repos.
+
+## How to contribute
+
+1. Fork the repo and create a branch.
+2. Make your change (guide text and/or script).
+3. Test it end-to-end on a Windows PC if it touches setup steps.
+4. Open a pull request describing what you changed and what you tested.

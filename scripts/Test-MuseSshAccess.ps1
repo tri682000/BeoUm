@@ -1,0 +1,132 @@
+#Requires -RunAsAdministrator
+<#
+.SYNOPSIS
+    Checks that Muse's SSH access to this Windows PC is set up correctly.
+
+.DESCRIPTION
+    Verifies the OpenSSH Server service, the authorized_keys file
+    that applies to this account and its permissions, the firewall
+    rule, the SSH listener on port 22, and Tailscale, then prints a
+    pass/fail summary. Run it after Install-MuseSshAccess.ps1,
+    or any time the connection stops working.
+
+    Run this in PowerShell as Administrator. See
+    docs/connect-muse-to-pc.md for the full guide.
+
+.EXAMPLE
+    .\Test-MuseSshAccess.ps1
+#>
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Continue'
+$failures = 0
+
+function Test-Step {
+    param([string]$Name, [scriptblock]$Check, [string]$Fix)
+    try {
+        $ok = & $Check
+    } catch {
+        $ok = $false
+    }
+    if ($ok) {
+        Write-Host "[PASS] $Name" -ForegroundColor Green
+    } else {
+        $script:failures++
+        Write-Host "[FAIL] $Name" -ForegroundColor Red
+        if ($Fix) { Write-Host "       Fix: $Fix" -ForegroundColor Yellow }
+    }
+}
+
+Write-Host "Checking Muse SSH access..." -ForegroundColor Cyan
+Write-Host ""
+
+Test-Step -Name "OpenSSH Server is installed" -Check {
+    $cap = Get-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 -ErrorAction SilentlyContinue
+    $cap -and $cap.State -eq 'Installed'
+} -Fix "Run .\scripts\Install-MuseSshAccess.ps1 -PublicKey `"ssh-ed25519 ...`""
+
+Test-Step -Name "SSH service (sshd) is running" -Check {
+    (Get-Service sshd -ErrorAction SilentlyContinue).Status -eq 'Running'
+} -Fix "Run: Start-Service sshd"
+
+Test-Step -Name "SSH service starts automatically" -Check {
+    (Get-Service sshd -ErrorAction SilentlyContinue).StartType -eq 'Automatic'
+} -Fix "Run: Set-Service sshd -StartupType Automatic"
+
+# OpenSSH reads administrators_authorized_keys for admin accounts and
+# the user's own authorized_keys for standard accounts. The key only
+# needs to be in the file that applies to the account Muse logs in
+# as — requiring it in both files fails valid setups either way.
+$userAuthKeys  = "$env:USERPROFILE\.ssh\authorized_keys"
+$adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
+
+function Test-KeyPresent {
+    param([string]$Path)
+    (Test-Path $Path) -and ((Get-Content $Path -Raw) -match 'ssh-(ed25519|rsa|ecdsa) [A-Za-z0-9+/=]+')
+}
+
+Test-Step -Name "Public key is in an authorized_keys file" -Check {
+    (Test-KeyPresent $userAuthKeys) -or (Test-KeyPresent $adminAuthKeys)
+} -Fix "Run the install script with your AI's public key."
+
+# Permissions matter for whichever file actually holds the key.
+$keyFile = if (Test-KeyPresent $adminAuthKeys) { $adminAuthKeys } elseif (Test-KeyPresent $userAuthKeys) { $userAuthKeys } else { $adminAuthKeys }
+
+Test-Step -Name "Key file permissions are locked down ($keyFile)" -Check {
+    if (-not (Test-Path $keyFile)) { return $false }
+    $acl = Get-Acl $keyFile
+    # Inheritance must be disabled, and only SYSTEM, Administrators,
+    # and the owning account may have access. Anything broader (for
+    # example Everyone) makes OpenSSH refuse the key.
+    if (-not $acl.AreAccessRulesProtected) { return $false }
+    $allowed = @('NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators', "$env:USERDOMAIN\$env:USERNAME", $env:USERNAME)
+    $bad = @($acl.Access | Where-Object { $allowed -notcontains $_.IdentityReference.Value })
+    ($bad.Count -eq 0) -and ($acl.Access.Count -ge 1)
+} -Fix "Re-run the install script — it locks the permissions down. Wrong permissions are the most common cause of 'Permission denied (publickey)'."
+
+Test-Step -Name "SSH is listening on port 22" -Check {
+    $null -ne (Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue)
+} -Fix "Check sshd is running and the firewall rule allows port 22."
+
+Test-Step -Name "Firewall rule 'OpenSSH SSH Server (sshd)' is enabled" -Check {
+    $rule = Get-NetFirewallRule -DisplayName "OpenSSH SSH Server (sshd)" -ErrorAction SilentlyContinue
+    $rule -and ($rule.Enabled -eq 'True')
+} -Fix "Re-run the install script, or enable the rule in Windows Defender Firewall."
+
+$tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
+Test-Step -Name "Tailscale is installed" -Check {
+    $null -ne $tailscale
+} -Fix "Install it from https://tailscale.com/download/windows and sign in."
+
+if ($tailscale) {
+    $ip = (& tailscale ip --ipv4 2>$null | Select-Object -First 1)
+    if ($ip) { $ip = $ip.Trim() }
+    Test-Step -Name "Tailscale is connected (has an IP)" -Check {
+        -not [string]::IsNullOrWhiteSpace($ip)
+    } -Fix "Open the Tailscale app and make sure it says Connected."
+    Test-Step -Name "Tailscale status is healthy" -Check {
+        $status = (& tailscale status 2>$null) -join "`n"
+        $status -and ($status -notmatch 'Logged out|Needs login|stopped')
+    } -Fix "Run 'tailscale up' or sign in again in the Tailscale app."
+    if ($ip) {
+        # The SSH username depends on the account type. A domain
+        # account does NOT accept the bare name — give Muse the UPN.
+        $upn = (& whoami /upn 2>$null)
+        if ($upn) { $upn = $upn.Trim() }
+        $sshUser = if ($upn -and $upn -ne $env:USERNAME) { $upn } else { $env:USERNAME }
+        Write-Host ""
+        Write-Host "This PC's Tailscale IP is: $ip" -ForegroundColor Green
+        Write-Host "Give this IP and the SSH username '$sshUser' to Muse so it can test the connection."
+        if ($upn -and $upn -ne $env:USERNAME) {
+            Write-Host "Note: this is a domain account, so the UPN (not the bare username) is the SSH login." -ForegroundColor Yellow
+        }
+    }
+}
+
+Write-Host ""
+if ($failures -eq 0) {
+    Write-Host "All checks passed. Muse should be able to connect." -ForegroundColor Green
+} else {
+    Write-Host "$failures check(s) failed. Fix the items above, then run this script again." -ForegroundColor Red
+}
