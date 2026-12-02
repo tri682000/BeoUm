@@ -36,7 +36,7 @@
     applies to -UserName.
 
 .EXAMPLE
-    .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
+    powershell -ExecutionPolicy Bypass -File .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
 #>
 [CmdletBinding()]
 param(
@@ -91,6 +91,12 @@ Set-Service sshd -StartupType Automatic
 # Note: no ?. operator here - this script must parse on Windows
 # PowerShell 5.1, which does not have it.
 $profileItem = Get-Item "C:\Users\$UserName" -ErrorAction SilentlyContinue
+if (-not $profileItem -and $UserName -match '@') {
+    # A UPN (user@domain.com) is not a folder name. The profile folder
+    # is usually the short name (user), so try that.
+    $shortName = ($UserName -split '@')[0]
+    $profileItem = Get-Item "C:\Users\$shortName" -ErrorAction SilentlyContinue
+}
 $profilePath = if ($profileItem) { $profileItem.FullName } else { $null }
 if (-not $profilePath) {
     # Fall back to the current user's profile.
@@ -118,7 +124,11 @@ if ($adminMembers) {
     if ($targetSid) {
         $targetIsAdmin = ($adminMembers.SID.Value -contains $targetSid)
     } else {
-        $targetIsAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$UserName" }).Count -gt 0
+        # Domain account: Get-LocalUser cannot resolve it, and the group
+        # lists members as DOMAIN\user. Match by the short name (the part
+        # before @ in a UPN, or after \ in DOMAIN\user).
+        $shortName = ($UserName -split '@')[0] -replace '^.*\\', ''
+        $targetIsAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$shortName" }).Count -gt 0
     }
 }
 if ($StandardUser) {

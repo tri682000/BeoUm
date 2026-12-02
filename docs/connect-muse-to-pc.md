@@ -141,7 +141,7 @@ Muse will test the connection. If it works, Muse can now run commands on the PC.
 
 **Use a local Windows account if you can.** A local account works straight away. A domain account does NOT accept the bare username — the SSH log says "Invalid user `<name>`". For a domain account, give Muse the full UPN instead (find it with `whoami /upn`, e.g. `user@domain.com`), or use a local account.
 
-A Microsoft account (you sign in with an Outlook/Hotmail address) uses the form `MicrosoftAccount\you@outlook.com` as the SSH username, and an Entra ID (Azure AD) account uses `AzureAD\you@domain.com` or its UPN. Key authentication on Microsoft-account and Entra logins is commonly reported as problematic — if it fails, a local account is the reliable fallback.
+A Microsoft account (you sign in with an Outlook/Hotmail address) may need the form `MicrosoftAccount\you@outlook.com` as the SSH username, and an Entra ID (Azure AD) account may need `AzureAD\you@domain.com` or its UPN. Key authentication on Microsoft-account and Entra logins is commonly reported as problematic — if it fails, check the OpenSSH/Operational log (see Troubleshooting) and use a local account as the reliable fallback.
 
 ## Reconnecting after the PC is off
 
@@ -183,7 +183,7 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
   ```
 
   Tags need owners (the `tagOwners` section), or the policy is rejected. `tag:muse` only works if Muse's node is in your tailnet (the auth-key route). If you shared this PC with Muse's Tailscale account instead (node sharing), Muse is a shared-in user, not a tagged node — use that account's email as the source instead, for example `"src": ["muse@example.com"]`. Replace the tags and the email with your own. See the Tailscale docs on ACLs and tags for the full syntax.
-- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Before you change it, back the file up and use a concrete edit (this replaces any existing `PasswordAuthentication` line, commented or not):
+- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Before you change it, back the file up and use a concrete edit (this removes any existing `PasswordAuthentication` line and puts the setting at the top of the file, where sshd reads it first):
 
   ```powershell
   $cfg = 'C:\ProgramData\ssh\sshd_config'

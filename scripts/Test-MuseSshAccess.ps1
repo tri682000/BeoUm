@@ -72,8 +72,13 @@ Test-Step -Name "SSH service starts automatically" -Check {
 # as - requiring it in both files fails valid setups either way.
 # Resolve the target user's profile path. Do not use $env:USERPROFILE:
 # that is the elevated admin's profile, not necessarily the account
-# Muse logs in as.
+# Muse logs in as. A UPN (user@domain.com) is not a folder name, so
+# try the short name too.
 $profileItem = Get-Item "C:\Users\$UserName" -ErrorAction SilentlyContinue
+if (-not $profileItem -and $UserName -match '@') {
+    $shortName = ($UserName -split '@')[0]
+    $profileItem = Get-Item "C:\Users\$shortName" -ErrorAction SilentlyContinue
+}
 $profilePath = if ($profileItem) { $profileItem.FullName } else { $env:USERPROFILE }
 $userAuthKeys  = Join-Path $profilePath '.ssh\authorized_keys'
 $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
@@ -90,7 +95,10 @@ if ($adminMembers) {
     if ($targetSid) {
         $isAdmin = ($adminMembers.SID.Value -contains $targetSid)
     } else {
-        $isAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$UserName" }).Count -gt 0
+        # Domain account: the group lists members as DOMAIN\user. Match
+        # by the short name (before @ in a UPN, or after \ in DOMAIN\user).
+        $shortName = ($UserName -split '@')[0] -replace '^.*\\', ''
+        $isAdmin = ($adminMembers | Where-Object { $_.Name -eq $UserName -or $_.Name -like "*\$shortName" }).Count -gt 0
     }
 }
 $keyFile = if ($isAdmin) { $adminAuthKeys } else { $userAuthKeys }
@@ -198,9 +206,17 @@ if ($tailscale) {
     if ($ip) {
         # The SSH username depends on the account type. A domain
         # account does NOT accept the bare name - give Muse the UPN.
-        $upn = (& whoami /upn 2>$null)
-        if ($upn) { $upn = $upn.Trim() }
-        $sshUser = if ($upn -and $upn -ne $env:USERNAME) { $upn } else { $env:USERNAME }
+        # whoami reports the elevated account, not -UserName, so only
+        # use it when testing the current user. Otherwise print
+        # -UserName as given.
+        if ($UserName -eq $env:USERNAME) {
+            $upn = (& whoami /upn 2>$null)
+            if ($upn) { $upn = $upn.Trim() }
+            $sshUser = if ($upn -and $upn -ne $env:USERNAME) { $upn } else { $env:USERNAME }
+        } else {
+            $upn = $null
+            $sshUser = $UserName
+        }
         Write-Host ""
         Write-Host "This PC's Tailscale IP is: $ip" -ForegroundColor Green
         Write-Host "Give this IP and the SSH username '$sshUser' to Muse so it can test the connection."
