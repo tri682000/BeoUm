@@ -179,7 +179,7 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
   ```
 
   Do not rely on display names alone to find the rules; the install script and the test script find every port 22 rule by its port instead. The test script warns you if any port 22 rule is still open to everywhere.
-- **Limit Muse in Tailscale.** In the Tailscale admin console you can add an ACL that lets Muse's node reach only this PC on port 22, and nothing else on your tailnet. For example, if Muse's node is tagged `tag:muse` and this PC is tagged `tag:pc`:
+- **Limit Muse in Tailscale.** In the Tailscale admin console you can add an ACL rule that lets Muse's node reach only this PC on port 22. This is a rule to merge into your tailnet policy, not a restriction on its own: Tailscale ACLs are additive, so the "only this PC" effect only holds once the policy no longer contains Tailscale's default allow-all rule — remove that default only after adding rules that keep your own devices reachable. For example, if Muse's node is tagged `tag:muse` and this PC is tagged `tag:pc`:
 
   ```json
   {
@@ -224,15 +224,19 @@ To remove Muse's access completely:
 # the line containing it. If your key has a different comment, use
 # that instead of 'muse-vm-to-desktop'.
 $f = 'C:\ProgramData\ssh\administrators_authorized_keys'
-if (Test-Path $f) { (Get-Content $f) | Where-Object { $_ -notmatch 'muse-vm-to-desktop' } | Set-Content $f -Encoding ascii }
+if (Test-Path $f) { $kept = @(Get-Content $f | Where-Object { $_ -notmatch 'muse-vm-to-desktop' }); Set-Content $f -Value $kept -Encoding ascii }
 $f = "$env:USERPROFILE\.ssh\authorized_keys"
-if (Test-Path $f) { (Get-Content $f) | Where-Object { $_ -notmatch 'muse-vm-to-desktop' } | Set-Content $f -Encoding ascii }
+if (Test-Path $f) { $kept = @(Get-Content $f | Where-Object { $_ -notmatch 'muse-vm-to-desktop' }); Set-Content $f -Value $kept -Encoding ascii }
 # If a standard account was set up, its key is in that user's file,
 # not the admin's - remove it there too (replace <standard-username>).
 # Stopping sshd alone is not enough: the key is still there if sshd
 # is ever re-enabled.
 $f = "C:\Users\<standard-username>\.ssh\authorized_keys"
-if (Test-Path $f) { (Get-Content $f) | Where-Object { $_ -notmatch 'muse-vm-to-desktop' } | Set-Content $f -Encoding ascii }
+if (Test-Path $f) { $kept = @(Get-Content $f | Where-Object { $_ -notmatch 'muse-vm-to-desktop' }); Set-Content $f -Value $kept -Encoding ascii }
+# Check the key is really gone - these should print nothing:
+Select-String 'muse' 'C:\ProgramData\ssh\administrators_authorized_keys' -ErrorAction SilentlyContinue
+Select-String 'muse' "$env:USERPROFILE\.ssh\authorized_keys" -ErrorAction SilentlyContinue
+Select-String 'muse' "C:\Users\<standard-username>\.ssh\authorized_keys" -ErrorAction SilentlyContinue
 # If you changed sshd_config, restore the backup to turn password
 # login back on: Copy-Item 'C:\ProgramData\ssh\sshd_config.bak' 'C:\ProgramData\ssh\sshd_config' -Force, then Restart-Service sshd.
 # 2. Stop and disable the SSH service:

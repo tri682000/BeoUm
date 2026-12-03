@@ -28,6 +28,8 @@ cd BeoUm
 
 (A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there. This clones `main`, which has the latest fixes.) Then:
 
+(Ask Muse for its SSH public key first if you don't have it — see the guide, Step 3.)
+
 ```powershell
 # Unblock the downloaded scripts (Windows blocks scripts from the internet).
 # Only needed for a ZIP download - files from git clone are not marked:
@@ -37,7 +39,7 @@ Get-ChildItem -Recurse -File | Unblock-File
 powershell -ExecutionPolicy Bypass -File .\scripts\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... your-key-comment"
 ```
 
-The installer restarts SSH itself, so no separate restart is needed. Then tell Muse the PC's Tailscale IP and your Windows username, and ask it to test the connection. (Ask Muse for its SSH public key first if you don't have it — see the guide, Step 3.)
+The installer restarts SSH itself, so no separate restart is needed. Then tell Muse the PC's Tailscale IP and your Windows username, and ask it to test the connection.
 
 See [docs/connect-muse-to-pc.md](docs/connect-muse-to-pc.md) for the full step-by-step guide, and run the test script to check the setup worked:
 
