@@ -198,7 +198,7 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
 
   ```powershell
   $cfg = 'C:\ProgramData\ssh\sshd_config'
-  Copy-Item $cfg "$cfg.bak"
+  if (-not (Test-Path "$cfg.bak")) { Copy-Item $cfg "$cfg.bak" }
   # Remove any existing PasswordAuthentication line, then put the setting
   # at the top of the file. The default Match block at the end of the
   # file only sets AuthorizedKeysFile, so this applies to everyone.
