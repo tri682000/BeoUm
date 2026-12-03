@@ -15,6 +15,11 @@
     Safe to re-run: it adds the key only if it is not already there,
     so it will not wipe other keys.
 
+    Everything that can fail is validated before anything is
+    installed or started: if a check fails, the script stops while
+    SSH is still off and the firewall is still as it was, so a
+    half-finished run never leaves SSH running and unscoped.
+
     Run this in PowerShell as Administrator. See
     docs/connect-muse-to-pc.md for the full guide.
 
@@ -41,6 +46,14 @@
     path when the admin check cannot tell. Pass only one of
     -StandardUser or -AdministratorUser.
 
+.PARAMETER DisablePasswordAuth
+    Also turn off password login (PasswordAuthentication no in
+    sshd_config), using the same safe edit as the guide's Security
+    section: the setting goes at the top of the file, above the
+    Match block, and the config is validated with sshd -t before
+    sshd is restarted. Without this switch, password login stays
+    on and you turn it off by hand (see the guide).
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
 #>
@@ -54,7 +67,9 @@ param(
 
     [switch]$StandardUser,
 
-    [switch]$AdministratorUser
+    [switch]$AdministratorUser,
+
+    [switch]$DisablePasswordAuth
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,12 +103,12 @@ function Add-KeyIfMissing {
     Write-Host "Key added to $Path" -ForegroundColor Cyan
 }
 
-Write-Host "Installing OpenSSH Server..." -ForegroundColor Cyan
-Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
-
-Write-Host "Starting SSH service..." -ForegroundColor Cyan
-Start-Service sshd
-Set-Service sshd -StartupType Automatic
+# Validate everything first, before installing or starting anything.
+# If any of these throws, SSH is still off and nothing has changed,
+# so a half-finished run can never leave sshd running and unscoped.
+if ($StandardUser -and $AdministratorUser) {
+    throw "Pass only one of -StandardUser or -AdministratorUser."
+}
 
 # Resolve the user's profile path (works for local and domain accounts).
 # Note: no ?. operator here - this script must parse on Windows
@@ -122,8 +137,8 @@ $userSshDir   = Join-Path $profilePath '.ssh'
 $userAuthKeys = Join-Path $userSshDir 'authorized_keys'
 $adminAuthKeys = 'C:\ProgramData\ssh\administrators_authorized_keys'
 
-Write-Host "Adding public key..." -ForegroundColor Cyan
-# Write only the file that applies to the target account. OpenSSH reads
+# Work out which key file applies to the target account, before
+# anything is installed. OpenSSH reads
 # administrators_authorized_keys for admins and the user's own
 # authorized_keys for standard accounts - and the admin file applies to
 # every admin on the PC, not just -UserName. So never write both.
@@ -135,9 +150,6 @@ Write-Host "Adding public key..." -ForegroundColor Cyan
 # the members without resolving each one. If the check still cannot
 # tell, stop instead of writing both: a key in the admin file works
 # for every admin on the PC.
-if ($StandardUser -and $AdministratorUser) {
-    throw "Pass only one of -StandardUser or -AdministratorUser."
-}
 $targetSid = (Get-LocalUser $UserName -ErrorAction SilentlyContinue).SID.Value
 $adminMembers = Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue
 $targetIsAdmin = $null
@@ -153,7 +165,11 @@ if ($adminMembers) {
     }
 } else {
     try {
-        $adminGroup = [ADSI]'WinNT://./Administrators,group'
+        # Resolve the group's name from its SID first: "Administrators"
+        # is localized on non-English Windows, so the English name
+        # fails there. The SID is the same in every locale.
+        $adminGroupName = ([Security.Principal.SecurityIdentifier]'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value -replace '^.*\\', ''
+        $adminGroup = [ADSI]"WinNT://./$adminGroupName,group"
         $adminNames = @($adminGroup.Members() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
     } catch {
         $adminNames = @()
@@ -165,54 +181,32 @@ if ($adminMembers) {
 }
 if ($AdministratorUser) { $targetIsAdmin = $true }
 if ($StandardUser) { $targetIsAdmin = $false }
-if ($StandardUser) {
-    Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
-    Write-Host "StandardUser: skipping the administrators file." -ForegroundColor DarkGray
-    $keyFile = $userAuthKeys
-} elseif ($targetIsAdmin -eq $true) {
-    Add-KeyIfMissing -Path $adminAuthKeys -Key $PublicKey
-    Write-Host "'$UserName' is an administrator, so the key goes in the administrators file only." -ForegroundColor DarkGray
+if ($targetIsAdmin -eq $true) {
     $keyFile = $adminAuthKeys
 } elseif ($targetIsAdmin -eq $false) {
-    Add-KeyIfMissing -Path $userAuthKeys -Key $PublicKey
-    Write-Host "'$UserName' is a standard user, so the key goes in the user file only." -ForegroundColor DarkGray
     $keyFile = $userAuthKeys
 } else {
     throw "Cannot tell if '$UserName' is an administrator. Re-run with -StandardUser if it is a standard account, or -AdministratorUser if it is an administrator account."
 }
 
-Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
-# Use SIDs, not names, for the built-in accounts: "SYSTEM" and
-# "Administrators" are localized on non-English Windows and icacls
-# fails there. *S-1-5-18 is Local System, *S-1-5-32-544 is the
-# Administrators group. The user's own account name resolves in any
-# locale, so it stays a name.
-# icacls does not trip $ErrorActionPreference, so check $LASTEXITCODE.
-# Lock down only the file(s) the key went into.
-if ($null -eq $keyFile -or $keyFile -eq $userAuthKeys) {
-    icacls $userAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "${UserName}:(F)" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $userAuthKeys (exit code $LASTEXITCODE)." }
-}
-if ($null -eq $keyFile -or $keyFile -eq $adminAuthKeys) {
-    icacls $adminAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $adminAuthKeys (exit code $LASTEXITCODE)." }
-}
+Write-Host "Installing OpenSSH Server..." -ForegroundColor Cyan
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
 
-Write-Host "Restarting SSH service..." -ForegroundColor Cyan
-Restart-Service sshd
-
-# Scope the firewall rules to Tailscale only, so SSH is not reachable from
-# the LAN or public Wi-Fi. Find every inbound rule on port 22 and scope
-# it - don't rely on display names, which are localized, and don't assume
-# there is only one rule. There is usually one built-in rule (name
-# OpenSSH-Server-In-TCP), plus any rules created by hand. Scope both the
-# IPv4 range (100.64.0.0/10) and Tailscale's IPv6 range
+# Scope the firewall rules to Tailscale only, before sshd starts, so
+# SSH is never reachable from the LAN or public Wi-Fi. Find every
+# inbound Allow rule on port 22 and scope it - don't rely on display
+# names, which are localized, and don't assume there is only one
+# rule. There is usually one built-in rule (name
+# OpenSSH-Server-In-TCP), plus any rules created by hand. Scope both
+# the IPv4 range (100.64.0.0/10) and Tailscale's IPv6 range
 # (fd7a:115c:a1e0::/48), or port 22 stays open on IPv6.
-# Best effort: a rule that cannot be scoped is reported, not fatal.
+# Only Allow rules are scoped: scoping a Block rule would narrow
+# the block. Best effort: a rule that cannot be scoped is reported,
+# not fatal.
 Write-Host "Scoping firewall rules to Tailscale only..." -ForegroundColor Cyan
 $tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
 $port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
-    ($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22'
+    ($_.Action -eq 'Allow') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
 }
 foreach ($r in $port22Rules) {
     try {
@@ -224,6 +218,63 @@ foreach ($r in $port22Rules) {
 }
 if (-not $port22Rules) {
     Write-Host "No inbound port 22 firewall rule found to scope." -ForegroundColor Yellow
+}
+
+Write-Host "Starting SSH service..." -ForegroundColor Cyan
+Start-Service sshd
+Set-Service sshd -StartupType Automatic
+
+Write-Host "Adding public key..." -ForegroundColor Cyan
+if ($StandardUser) {
+    Write-Host "StandardUser: skipping the administrators file." -ForegroundColor DarkGray
+} elseif ($targetIsAdmin) {
+    Write-Host "'$UserName' is an administrator, so the key goes in the administrators file only." -ForegroundColor DarkGray
+} else {
+    Write-Host "'$UserName' is a standard user, so the key goes in the user file only." -ForegroundColor DarkGray
+}
+Add-KeyIfMissing -Path $keyFile -Key $PublicKey
+
+Write-Host "Locking down key file permissions..." -ForegroundColor Cyan
+# Use SIDs, not names, for the built-in accounts: "SYSTEM" and
+# "Administrators" are localized on non-English Windows and icacls
+# fails there. *S-1-5-18 is Local System, *S-1-5-32-544 is the
+# Administrators group. The user's own account name resolves in any
+# locale, so it stays a name.
+# icacls does not trip $ErrorActionPreference, so check $LASTEXITCODE.
+# Lock down only the file the key went into.
+if ($keyFile -eq $userAuthKeys) {
+    icacls $userAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "${UserName}:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $userAuthKeys (exit code $LASTEXITCODE)." }
+}
+if ($keyFile -eq $adminAuthKeys) {
+    icacls $adminAuthKeys /inheritance:r /grant "*S-1-5-18:(F)" /grant "*S-1-5-32-544:(F)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls failed on $adminAuthKeys (exit code $LASTEXITCODE)." }
+}
+
+Write-Host "Restarting SSH service..." -ForegroundColor Cyan
+Restart-Service sshd
+
+if ($DisablePasswordAuth) {
+    # Turn off password login, using the same safe edit as the guide's
+    # Security section: remove any existing PasswordAuthentication
+    # line, then put the setting at the top of the file, above the
+    # Match block at the end (a setting after Match only applies
+    # inside it). Back up first, and validate with sshd -t before
+    # restarting - a bad config locks you out, so restore the backup
+    # and stop if validation fails.
+    Write-Host "Turning off password login..." -ForegroundColor Cyan
+    $cfg = 'C:\ProgramData\ssh\sshd_config'
+    Copy-Item $cfg "$cfg.bak" -Force
+    $text = (Get-Content $cfg -Raw) -replace '(?m)^#?[ \t]*PasswordAuthentication[ \t]+\w+\r?\n', ''
+    Set-Content $cfg -Value ("PasswordAuthentication no`r`n" + $text) -Encoding ascii -NoNewline
+    $sshdExe = "$env:WINDIR\System32\OpenSSH\sshd.exe"
+    & $sshdExe -t
+    if ($LASTEXITCODE -ne 0) {
+        Copy-Item "$cfg.bak" $cfg -Force
+        throw "sshd_config failed validation (sshd -t exit code $LASTEXITCODE). The backup has been restored."
+    }
+    Restart-Service sshd
+    Write-Host "Password login is off (PasswordAuthentication no)." -ForegroundColor DarkGray
 }
 
 # Tailscale check - warn, don't fail. Muse needs the PC on the same tailnet.

@@ -116,7 +116,11 @@ if ($adminMembers) {
     }
 } else {
     try {
-        $adminGroup = [ADSI]'WinNT://./Administrators,group'
+        # Resolve the group's name from its SID first: "Administrators"
+        # is localized on non-English Windows, so the English name
+        # fails there. The SID is the same in every locale.
+        $adminGroupName = ([Security.Principal.SecurityIdentifier]'S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value -replace '^.*\\', ''
+        $adminGroup = [ADSI]"WinNT://./$adminGroupName,group"
         $adminNames = @($adminGroup.Members() | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
     } catch {
         $adminNames = @()
@@ -165,8 +169,14 @@ Test-Step -Name "Key file permissions are locked down ($keyFile)" -Check {
     # The file may list SYSTEM, Administrators, and the account it
     # belongs to. Use the target user's SID, not the current user's:
     # the script runs elevated, so the current user is an admin even
-    # when testing a standard account.
+    # when testing a standard account. Get-LocalUser cannot resolve
+    # a domain or Entra account, so resolve the SID from the account
+    # name instead - without it, a domain account falls back to the
+    # elevated user's SID and gives a false FAIL.
     $allowedSids = @('S-1-5-18', 'S-1-5-32-544')
+    if (-not $targetSid) {
+        try { $targetSid = ([Security.Principal.NTAccount]$UserName).Translate([Security.Principal.SecurityIdentifier]).Value } catch { $targetSid = $null }
+    }
     if ($targetSid) { $allowedSids += $targetSid } else { $allowedSids += ([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value }
     $bad = @($acl.Access | Where-Object {
         try {
@@ -189,7 +199,7 @@ Test-Step -Name "Firewall allows inbound SSH (port 22)" -Check {
     # Display names are localized on non-English Windows, so do not
     # rely on them either.
     $rules = @(Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
-        ($_.Enabled -eq 'True') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
+        ($_.Action -eq 'Allow') -and ($_.Enabled -eq 'True') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
     })
     $rules.Count -gt 0
 } -Fix "Re-run the install script, or enable the SSH rule in Windows Defender Firewall."
@@ -205,7 +215,7 @@ $ipv4Forms = @('100.64.0.0/10', '100.64.0.0/255.192.0.0')
 $ipv6Forms = @('fd7a:115c:a1e0::/48')
 $unscopedPort22 = @()
 $port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
-    ($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22'
+    ($_.Action -eq 'Allow') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
 }
 foreach ($r in $port22Rules) {
     if ($r.Enabled -ne 'True') { continue }

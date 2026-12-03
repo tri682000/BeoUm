@@ -22,11 +22,11 @@ Get the repo onto the PC first. Windows does not ship with Git — install Git f
 
 ```powershell
 cd $HOME
-git clone https://github.com/tri682000/BeoUm.git
+git clone --branch v1.0.0 https://github.com/tri682000/BeoUm.git
 cd BeoUm
 ```
 
-(A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there.) Then:
+(A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there. The `--branch v1.0.0` pins the clone to the v1.0.0 release, so you get the reviewed version, not whatever is newest on `main`.) Then:
 
 ```powershell
 # Unblock the downloaded scripts (Windows blocks scripts from the internet).
