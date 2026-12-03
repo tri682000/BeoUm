@@ -51,8 +51,12 @@
     sshd_config), using the same safe edit as the guide's Security
     section: the setting goes at the top of the file, above the
     Match block, and the config is validated with sshd -t before
-    sshd is restarted. Without this switch, password login stays
-    on and you turn it off by hand (see the guide).
+    sshd is restarted. Use this on a second run, after key login
+    has been confirmed to work - not at first install, when key
+    login is still untested. Password login only matters for SSH;
+    it does not affect signing in to Windows. Without this switch,
+    password login stays on and you turn it off by hand (see the
+    guide).
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... muse-vm-to-desktop"
@@ -203,26 +207,32 @@ Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
 # Only Allow rules are scoped: scoping a Block rule would narrow
 # the block. Best effort: a rule that cannot be scoped is reported,
 # not fatal.
-Write-Host "Scoping firewall rules to Tailscale only..." -ForegroundColor Cyan
-$tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
-$port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
-    ($_.Action -eq 'Allow') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
-}
-foreach ($r in $port22Rules) {
-    try {
-        Set-NetFirewallRule -Name $r.Name -RemoteAddress $tailscaleRanges -ErrorAction Stop
-        Write-Host "Scoped '$($r.DisplayName)' to Tailscale." -ForegroundColor DarkGray
-    } catch {
-        Write-Host "Could not scope firewall rule '$($r.DisplayName)': $_" -ForegroundColor Yellow
+function Scope-Port22ToTailscale {
+    Write-Host "Scoping firewall rules to Tailscale only..." -ForegroundColor Cyan
+    $tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
+    $port22Rules = Get-NetFirewallRule -Direction Inbound -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Action -eq 'Allow') -and (($_ | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue).LocalPort -contains '22')
+    }
+    foreach ($r in $port22Rules) {
+        try {
+            Set-NetFirewallRule -Name $r.Name -RemoteAddress $tailscaleRanges -ErrorAction Stop
+            Write-Host "Scoped '$($r.DisplayName)' to Tailscale." -ForegroundColor DarkGray
+        } catch {
+            Write-Host "Could not scope firewall rule '$($r.DisplayName)': $_" -ForegroundColor Yellow
+        }
+    }
+    if (-not $port22Rules) {
+        Write-Host "No inbound port 22 firewall rule found to scope." -ForegroundColor Yellow
     }
 }
-if (-not $port22Rules) {
-    Write-Host "No inbound port 22 firewall rule found to scope." -ForegroundColor Yellow
-}
+Scope-Port22ToTailscale
 
 Write-Host "Starting SSH service..." -ForegroundColor Cyan
 Start-Service sshd
 Set-Service sshd -StartupType Automatic
+# The built-in rule may only be created at first service start, so
+# scope again now in case it was not there before.
+Scope-Port22ToTailscale
 
 Write-Host "Adding public key..." -ForegroundColor Cyan
 if ($StandardUser) {
@@ -264,10 +274,17 @@ if ($DisablePasswordAuth) {
     # and stop if validation fails.
     Write-Host "Turning off password login..." -ForegroundColor Cyan
     $cfg = 'C:\ProgramData\ssh\sshd_config'
-    Copy-Item $cfg "$cfg.bak" -Force
+    # Back up only once: on a re-run, .bak must stay the original
+    # config, or restoring it would put back a config that already
+    # has password login off.
+    if (-not (Test-Path "$cfg.bak")) { Copy-Item $cfg "$cfg.bak" }
     $text = (Get-Content $cfg -Raw) -replace '(?m)^#?[ \t]*PasswordAuthentication[ \t]+\w+\r?\n', ''
     Set-Content $cfg -Value ("PasswordAuthentication no`r`n" + $text) -Encoding ascii -NoNewline
     $sshdExe = "$env:WINDIR\System32\OpenSSH\sshd.exe"
+    if (-not (Test-Path $sshdExe)) {
+        Copy-Item "$cfg.bak" $cfg -Force
+        throw "sshd.exe not found at $sshdExe, so the new config could not be validated. The backup has been restored."
+    }
     & $sshdExe -t
     if ($LASTEXITCODE -ne 0) {
         Copy-Item "$cfg.bak" $cfg -Force

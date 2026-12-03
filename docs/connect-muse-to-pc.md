@@ -20,11 +20,11 @@ Clone it, or download the ZIP from GitHub and extract it. Windows does not ship 
 
 ```powershell
 cd $HOME
-git clone --branch v1.0.0 https://github.com/tri682000/BeoUm.git
+git clone https://github.com/tri682000/BeoUm.git
 cd BeoUm
 ```
 
-(A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there. The `--branch v1.0.0` pins the clone to the v1.0.0 release, so you get the reviewed version, not whatever is newest on `main`.)
+(A ZIP extracts to a folder named `BeoUm-main`, not `BeoUm` — `cd` into that folder instead: `cd BeoUm-main`. Elevated PowerShell often starts in `C:\Windows\system32`, so `cd $HOME` first keeps the clone out of there. This clones `main`, which has the latest fixes.)
 
 Windows blocks scripts downloaded from the internet. Unblock them first (the default `Restricted` execution policy will refuse to run a blocked script). Only needed if you downloaded the ZIP — `git clone` does not mark files as downloaded, so they don't need unblocking:
 
@@ -48,7 +48,7 @@ Start-Service sshd
 Set-Service sshd -StartupType Automatic
 ```
 
-Or run the script (it does Steps 2–5 for you). If you downloaded the repo as a ZIP, unblock the scripts first (see "Get this repo onto the PC" above), then run it with the execution policy bypassed:
+Or run the script (it does Steps 2–5 for you). If you downloaded the repo as a ZIP, unblock the scripts first (see "Get this repo onto the PC" above), then run it with the execution policy bypassed (get the key from Step 3 first):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\Install-MuseSshAccess.ps1 -PublicKey "ssh-ed25519 AAAA... your-key-comment"
@@ -174,7 +174,7 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
   That scopes only the built-in rule. If you created other port 22 rules yourself, scope those too — this finds every inbound Allow rule on port 22 by its port (display names are localized, so it does not rely on them) and scopes them all:
 
   ```powershell
-  Get-NetFirewallRule -Direction Inbound | Where-Object { $_.Action -eq 'Allow' -and (($_.Get-NetFirewallPortFilter).LocalPort -contains '22') } | Set-NetFirewallRule -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'
+  Get-NetFirewallRule -Direction Inbound | Where-Object { $_.Action -eq 'Allow' -and (($_ | Get-NetFirewallPortFilter).LocalPort -contains '22') } | Set-NetFirewallRule -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48'
   ```
 
   Do not rely on display names alone to find the rules; the install script and the test script find every port 22 rule by its port instead. The test script warns you if any port 22 rule is still open to everywhere.
@@ -193,7 +193,7 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
   ```
 
   Tags need owners (the `tagOwners` section), or the policy is rejected. `tag:muse` only works if Muse's node is in your tailnet (the auth-key route). If you shared this PC with Muse's Tailscale account instead (node sharing), Muse is a shared-in user, not a tagged node — use `autogroup:shared` as the source, which covers everyone you have shared a node with: `"src": ["autogroup:shared"]`. You can also use the recipient's email address as `src`. Replace the tags with your own. See the Tailscale docs on ACLs and tags for the full syntax.
-- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. Or run the installer with `-DisablePasswordAuth`, which does the same edit for you. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Before you change it, back the file up and use a concrete edit (this removes any existing `PasswordAuthentication` line and puts the setting at the top of the file, where sshd reads it first):
+- **Turn off password login.** Once key login works, set `PasswordAuthentication no` in `C:\ProgramData\ssh\sshd_config` and restart sshd, so no one can guess a password to get in. Or re-run the installer with `-DisablePasswordAuth`, which does the same edit for you — do this on a **second** run, after you have confirmed key login works, not at first install. Password login only matters for SSH; it does not affect signing in to Windows, so turning it off cannot lock you out of the PC. **Important:** `sshd_config` ends with a `Match Group administrators` block — a setting added after that block only applies inside it, so it would not turn password login off. Put `PasswordAuthentication no` above the `Match` line. Before you change it, back the file up and use a concrete edit (this removes any existing `PasswordAuthentication` line and puts the setting at the top of the file, where sshd reads it first):
 
   ```powershell
   $cfg = 'C:\ProgramData\ssh\sshd_config'
