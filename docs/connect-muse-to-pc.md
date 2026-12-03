@@ -8,6 +8,7 @@ Lets Muse (your personal AI, running on its own VM) log in to a Windows PC over 
 - A Tailscale account. The PC and Muse must be on the same tailnet.
 - Your AI's SSH **public** key (see Step 3). Never share the private key.
 - Read the Security section (near the end of this guide) before you start — this setup gives Muse a shell on your PC, so know what that means first.
+- Skim `scripts/Install-MuseSshAccess.ps1` before you run it — it runs as Administrator, so know what it does first.
 - About 10 minutes.
 
 ### How Muse joins your tailnet
@@ -207,7 +208,7 @@ This setup gives Muse a shell on your PC. Be clear-eyed about what that means:
   Set-Content $cfg -Value ("PasswordAuthentication no`r`n" + $text) -Encoding ascii -NoNewline
   ```
 
-  Writing with `-Encoding ascii` avoids a BOM, which can break the config. After editing, validate it with `& "$env:WINDIR\System32\OpenSSH\sshd.exe" -t` before restarting sshd — a bad config locks you out. (Use the full path: in a shell opened before the install, bare `sshd` is not on PATH and fails.) Then verify it took effect with `& "$env:WINDIR\System32\OpenSSH\sshd.exe" -T | findstr passwordauthentication` (it should print `passwordauthentication no`; `sshd -T` on its own shows the global settings and does not evaluate Match blocks). Test key login in a new session before closing your current one, so you are never locked out.
+  Writing with `-Encoding ascii` avoids a BOM, which can break the config. After editing, validate it with `& "$env:WINDIR\System32\OpenSSH\sshd.exe" -t` before restarting sshd — a bad config stops sshd from starting (SSH access only, not Windows sign-in). (Use the full path: in a shell opened before the install, bare `sshd` is not on PATH and fails.) Then verify it took effect with `& "$env:WINDIR\System32\OpenSSH\sshd.exe" -T | findstr passwordauthentication` (it should print `passwordauthentication no`; `sshd -T` on its own shows the global settings and does not evaluate Match blocks). Test key login in a new session before closing your current one, so you are never locked out.
 
 - **Limit the key to Tailscale addresses (optional, manual only).** You can prefix the key line in `authorized_keys` with `from="100.64.0.0/10,fd7a:115c:a1e0::/48"` so the key only works when the connection comes from a Tailscale address. The install script does not do this — its key validation rejects key options — so add the prefix by hand after running the installer.
 

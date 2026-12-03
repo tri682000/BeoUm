@@ -206,7 +206,11 @@ Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
 # (fd7a:115c:a1e0::/48), or port 22 stays open on IPv6.
 # Only Allow rules are scoped: scoping a Block rule would narrow
 # the block. Best effort: a rule that cannot be scoped is reported,
-# not fatal.
+# not fatal. If no rule exists at all, the caller creates a scoped
+# one (see below).
+# Returns $true if it found (and scoped) at least one rule, $false
+# if there was no inbound port 22 rule at all. The caller prints
+# the "not found" message once, so it never appears twice.
 function Scope-Port22ToTailscale {
     Write-Host "Scoping firewall rules to Tailscale only..." -ForegroundColor Cyan
     $tailscaleRanges = @('100.64.0.0/10', 'fd7a:115c:a1e0::/48')
@@ -221,18 +225,28 @@ function Scope-Port22ToTailscale {
             Write-Host "Could not scope firewall rule '$($r.DisplayName)': $_" -ForegroundColor Yellow
         }
     }
-    if (-not $port22Rules) {
-        Write-Host "No inbound port 22 firewall rule found to scope." -ForegroundColor Yellow
-    }
+    return [bool]$port22Rules
 }
-Scope-Port22ToTailscale
+$scopedBeforeStart = Scope-Port22ToTailscale
 
 Write-Host "Starting SSH service..." -ForegroundColor Cyan
 Start-Service sshd
 Set-Service sshd -StartupType Automatic
 # The built-in rule may only be created at first service start, so
 # scope again now in case it was not there before.
-Scope-Port22ToTailscale
+$scopedAfterStart = Scope-Port22ToTailscale
+if (-not $scopedBeforeStart -and -not $scopedAfterStart) {
+    # No inbound port 22 rule exists at all, so SSH would have no
+    # allow rule and the test script's firewall check would fail.
+    # Create one, scoped to Tailscale only - never open to the world.
+    Write-Host "No inbound port 22 firewall rule found, so creating a scoped one..." -ForegroundColor Yellow
+    try {
+        New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName 'OpenSSH SSH Server (sshd)' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -RemoteAddress '100.64.0.0/10','fd7a:115c:a1e0::/48' -ErrorAction Stop | Out-Null
+        Write-Host "Created firewall rule 'OpenSSH SSH Server (sshd)' scoped to Tailscale." -ForegroundColor DarkGray
+    } catch {
+        Write-Host "Could not create the firewall rule: $_" -ForegroundColor Yellow
+    }
+}
 
 Write-Host "Adding public key..." -ForegroundColor Cyan
 if ($StandardUser) {
@@ -270,25 +284,29 @@ if ($DisablePasswordAuth) {
     # line, then put the setting at the top of the file, above the
     # Match block at the end (a setting after Match only applies
     # inside it). Back up first, and validate with sshd -t before
-    # restarting - a bad config locks you out, so restore the backup
-    # and stop if validation fails.
+    # restarting - a bad config stops sshd from starting, so restore
+    # the pre-edit config and stop if validation fails.
     Write-Host "Turning off password login..." -ForegroundColor Cyan
     $cfg = 'C:\ProgramData\ssh\sshd_config'
     # Back up only once: on a re-run, .bak must stay the original
-    # config, or restoring it would put back a config that already
-    # has password login off.
+    # config, so the guide's Revoke step can restore it.
     if (-not (Test-Path "$cfg.bak")) { Copy-Item $cfg "$cfg.bak" }
-    $text = (Get-Content $cfg -Raw) -replace '(?m)^#?[ \t]*PasswordAuthentication[ \t]+\w+\r?\n', ''
+    # Keep the pre-edit config in memory: restoring .bak on failure
+    # would put back the original default config, which silently
+    # turns password login back on if an earlier run had turned it
+    # off. Restore what was there before this run instead.
+    $before = Get-Content $cfg -Raw
+    $text = $before -replace '(?m)^#?[ \t]*PasswordAuthentication[ \t]+\w+\r?\n', ''
     Set-Content $cfg -Value ("PasswordAuthentication no`r`n" + $text) -Encoding ascii -NoNewline
     $sshdExe = "$env:WINDIR\System32\OpenSSH\sshd.exe"
     if (-not (Test-Path $sshdExe)) {
-        Copy-Item "$cfg.bak" $cfg -Force
-        throw "sshd.exe not found at $sshdExe, so the new config could not be validated. The backup has been restored."
+        Set-Content $cfg -Value $before -Encoding ascii -NoNewline
+        throw "sshd.exe not found at $sshdExe, so the new config could not be validated. The pre-edit config has been restored."
     }
     & $sshdExe -t
     if ($LASTEXITCODE -ne 0) {
-        Copy-Item "$cfg.bak" $cfg -Force
-        throw "sshd_config failed validation (sshd -t exit code $LASTEXITCODE). The backup has been restored."
+        Set-Content $cfg -Value $before -Encoding ascii -NoNewline
+        throw "sshd_config failed validation (sshd -t exit code $LASTEXITCODE). The pre-edit config has been restored."
     }
     Restart-Service sshd
     Write-Host "Password login is off (PasswordAuthentication no)." -ForegroundColor DarkGray

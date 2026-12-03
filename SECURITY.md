@@ -10,7 +10,7 @@ Maintainers: keep private vulnerability reporting enabled in the repo settings (
 
 ## What this repo is
 
-A setup guide and two PowerShell scripts that give an AI SSH access to a Windows PC. The scripts run as Administrator. Treat them accordingly: read them before running them, pin to a tagged release, and review any pull request that touches `scripts/` line by line.
+A setup guide and two PowerShell scripts that give an AI SSH access to a Windows PC. The scripts run as Administrator. Treat them accordingly: read the files before running them, and to pin a version, check out a commit you have reviewed (for example `git checkout <commit>`). Review any pull request that touches `scripts/` line by line.
 
 ## Scope
 
